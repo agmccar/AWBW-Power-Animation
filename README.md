@@ -53,7 +53,7 @@ click the **✦** button at the bottom-right of a game page, then pick an **Art 
 
 ### Option B: Import the files
 
-1. Download the art pack: https://github.com/agmccar/AWBW-Power-Animation-Sprites/archive/refs/head/main.zip, and unzip it.
+1. Download the art pack: https://github.com/agmccar/AWBW-Power-Animation-Sprites/archive/refs/heads/main.zip, and unzip it.
 2. Set **Art source** to **Imported files**.
 3. Click **Import files…** and select everything in `bursts/` and `overlays/`. You can do this in several goes,
    because imports add up.
