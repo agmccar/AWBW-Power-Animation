@@ -1,0 +1,33 @@
+# --- Nintendo-derived material: never commit ---
+# Sprite sheets, GIFs and overlays extracted from the AW2 ROM
+assets/
+# Raw mGBA frame dumps (~725 MB) and GBA screenshots
+captures/
+reference/
+# ROMs, saves and save states, wherever they end up
+*.gba
+*.sav
+*.ss[0-9]
+*.ss[0-9][0-9]
+
+# --- Local-only notes and dev tools ---
+DEPLOY.md
+
+# --- Tool output and caches ---
+ffprof/
+out/
+__pycache__/
+*.pyc
+.venv/
+venv/
+luavenv/
+node_modules/
+
+# --- Editors / OS / local agent settings ---
+.claude/settings.local.json
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

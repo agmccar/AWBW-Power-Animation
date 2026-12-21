@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AWBW power animation: mock game page</title>
+<!--
+  Mock of the parts of AWBW's game page the userscript touches (shaped like game_v1797384531.js:
+  top-level `const actionHandlers`, `let` data globals, span.game-unit at x*16/y*16 in a scaled #gamemap).
+  Open directly in a browser. URL parameters:
+    ?co=Andy&kind=S      trigger that power on load (through actionHandlers.Power, with a realistic powerRes)
+    &src=placeholder     art source (default: remote = ../assets/)
+    &t=700               pause every animation at 700 ms (for screenshots)
+    &scale=3             map scale
+-->
+<style>
+  body { font: 13px sans-serif; background: #333; color: #eee; margin: 10px; }
+  #gamemap-container { position: relative; display: inline-block; }
+  #gamemap { position: relative; transform-origin: 0 0; background:
+      repeating-conic-gradient(#78b060 0 25%, #6aa452 0 50%) 0 0 / 32px 32px; }
+  .game-unit { position: absolute; width: 16px; height: 16px; z-index: 105; }
+  .game-unit b { position: absolute; inset: 2px; border-radius: 2px; font: bold 8px/12px monospace; text-align: center; color: #fff; }
+  .os b { background: #d03028; } .bm b { background: #2850d0; } .ge b { background: #2a9a3a; }
+  .game-unit.moved b { filter: grayscale(.8) brightness(.7); }
+  #controls { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; max-width: 900px; }
+  #controls button { font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="gamemap-container"><div id="gamemap"></div></div>
+<div class="replay-controls" style="display:none;margin-top:6px">
+  <button class="replay-backward-action">◀ action</button> <button class="replay-forward-action">action ▶</button>
+  <span class="replay-next-action"></span>
+</div>
+<div id="controls"></div>
+<script>
+// ---- mock AWBW globals (const/let like the real file) ----
+const params = new URLSearchParams(location.search);
+let maxX = 15, maxY = 10, currentTurn = 1, gameAnims = true;
+let playersInfo = {
+  1: { players_id: 1, players_team: "1", users_username: "red", co_name: params.get("co") || "Andy", countries_code: "os" },
+  2: { players_id: 2, players_team: "2", users_username: "blue", co_name: "Olaf", countries_code: "bm" },
+};
+let unitsInfo = {}, playersUnits = { 1: {}, 2: {} };
+const G = { Infantry: ["F", 0], Mech: ["B", 0], Recon: ["W", 0], Tank: ["T", 0], "Md.Tank": ["T", 0], APC: ["T", 0],
+  Artillery: ["T", 3], Rockets: ["W", 5], "Anti-Air": ["T", 0], Fighter: ["A", 0], Bomber: ["A", 0], "B-Copter": ["A", 0],
+  "T-Copter": ["A", 0], Lander: ["L", 0], Cruiser: ["S", 0], Battleship: ["S", 6] };
+let nextId = 1000;
+const SPRITES = "../../game-page-layout-tweak/Game - APC3 Quarterfinals_ Warrior v Bandito - AWBW_files/";
+function addUnit(pid, name, x, y, extra = {}) {
+  const id = String(nextId++);
+  const u = { units_id: id, units_players_id: pid, units_name: name, units_movement_type: G[name][0], units_long_range: G[name][1],
+              units_x: x, units_y: y, units_carried: "N", units_moved: 0, units_hit_points: 10, ...extra };
+  unitsInfo[id] = u; playersUnits[pid][id] = true;
+  if (u.units_carried === "N") {
+    const s = document.createElement("span");
+    s.className = "game-unit " + playersInfo[pid].countries_code + (u.units_moved ? " moved" : "");
+    s.setAttribute("data-unit-id", id);
+    s.style.left = x * 16 + "px"; s.style.top = y * 16 + "px";
+    // Real AWBW sprites (saved page in the sibling project) where available, else a lettered box.
+    const cc = pid === 1 ? "bd" : "ci";
+    const have = { bd: ["artillery", "infantry", "mech", "tank", "t-copter"], ci: ["artillery", "b-copter", "infantry", "tank"] };
+    const key = name.toLowerCase().replace(" ", "");
+    if (have[cc].includes(key)) s.innerHTML = `<img class="sprite" src="${SPRITES}${extra.units_moved ? "gs_" : ""}${cc}${key}_7Hr0.gif" style="image-rendering:pixelated">`;
+    else s.innerHTML = "<b>" + name.replace(/[^A-Z]/g, "").slice(0, 2) + "</b>";
+    document.getElementById("gamemap").appendChild(s);
+  }
+  return u;
+}
+const gm = document.getElementById("gamemap");
+const scale = Number(params.get("scale") || 3);
+gm.style.width = maxX * 16 + "px"; gm.style.height = maxY * 16 + "px"; gm.style.transform = `scale(${scale})`;
+const gc = document.getElementById("gamemap-container");
+gc.style.width = maxX * 16 * scale + "px"; gc.style.height = maxY * 16 * scale + "px";
+
+// red army (player 1)
+[["Infantry",1,1],["Mech",2,1],["Tank",3,2],["Md.Tank",4,3],["Artillery",1,4],["Rockets",2,5],["APC",3,5],
+ ["Recon",5,1],["Anti-Air",5,5],["Fighter",6,2],["B-Copter",6,4],["T-Copter",7,6],["Cruiser",1,8],["Battleship",3,8]]
+ .forEach(([n,x,y]) => addUnit(1, n, x, y, { units_moved: (x + y) % 2 }));
+addUnit(1, "Infantry", 3, 5, { units_carried: "Y" }); // inside the APC: must not burst
+// blue army (player 2)
+[["Infantry",10,2],["Tank",11,3],["Artillery",12,5],["Mech",10,6],["Fighter",13,1],["Lander",12,8],["Md.Tank",9,4]]
+ .forEach(([n,x,y]) => addUnit(2, n, x, y));
+// a blue unit "in fog": in unitsInfo but no span
+addUnit(2, "Recon", 13, 7); document.querySelector(`[data-unit-id='${nextId - 1}']`).remove();
+
+function areAnimationsOn(pID = null) { return gameAnims; }
+
+// minimal powerHandler: applies what matters for targeting
+function powerHandler(res) {
+  const pid = res.playerId ?? res.playerID; // mock only: AWBW itself reads res.playerId
+  playersInfo[pid].players_co_power_on = res.coPower;
+  if (res.weatherReplace) changeWeather(res.weatherReplace.weatherCode); // AWBW does this inside powerHandler
+  ((res.unitReplace && res.unitReplace.units) || []).forEach((r) => {
+    Object.assign(unitsInfo[r.units_id], r);
+    const s = document.querySelector(`[data-unit-id='${r.units_id}']`); if (s && r.units_moved === 0) s.classList.remove("moved");
+  });
+  ((res.unitAdd && res.unitAdd.units) || []).forEach((n) => {
+    const u = addUnit(pid, res.unitAdd.unitName, n.units_x, n.units_y); delete unitsInfo[u.units_id]; delete playersUnits[pid][u.units_id];
+    u.units_id = n.units_id; unitsInfo[n.units_id] = u; playersUnits[pid][n.units_id] = true;
+    document.querySelector(`[data-unit-id='${nextId - 1}']`).setAttribute("data-unit-id", n.units_id);
+  });
+}
+let gameWeather = { code: "C" }; const weatherLog = [];
+function changeWeather(code) { gameWeather.code = code; weatherLog.push({ code, t: Math.round(performance.now()) }); document.getElementById("gamemap").style.filter = code === "C" ? "" : (code === "R" ? "saturate(.6) brightness(.85)" : "saturate(.4) brightness(1.15)"); }
+const actionHandlers = { Power: powerHandler, Move: () => {} };
+function handleResponse(data, queue, playNext = true) {   // like game.js: deferred to a frame unless playNext is false
+  if (playNext) requestAnimationFrame(() => actionHandlers[data.action](data)); else actionHandlers[data.action](data);
+}
+
+// realistic power responses
+function powerRes(co, kind) {
+  const res = { action: "Power", playerId: 1, coName: co, coPower: kind, powerName: co + " power" };
+  if (co === "Andy" || co === "Hawke") res.hpChange = { hpGain: { hp: kind === "S" ? 5 : 2 } };
+  if (co === "Hawke" || co === "Drake" || (co === "Olaf" && kind === "S")) res.hpChange = { ...(res.hpChange || {}), hpLoss: { players: [2], hp: kind === "S" ? 2 : 1, units_fuel: 1 } };
+  if (co === "Olaf" || (co === "Drake" && kind === "S")) res.weatherReplace = { weatherCode: co === "Olaf" ? "S" : "R" };
+  if (co === "Sensei") res.unitAdd = { unitName: kind === "S" ? "Mech" : "Infantry", units: [{ units_id: "5001", units_x: 8, units_y: 8 }, { units_id: "5002", units_x: 9, units_y: 8 }] };
+  if (co === "Eagle" && kind === "S") res.unitReplace = { units: Object.values(unitsInfo).filter((u) => u.units_players_id === 1 && u.units_moved === 1 && !["F", "B"].includes(u.units_movement_type)).map((u) => ({ units_id: u.units_id, units_moved: 0 })) };
+  if (co === "Sturm") { res.unitReplace = { units: [] }; res.missileCoords = [{ x: 11, y: 4 }]; }
+  // Kindle COP / Von Bolt SCOP: per-unit HP in unitReplace (shape from real replays), only some enemy units
+  const someEnemies = () => Object.values(unitsInfo).filter((u) => u.units_players_id === 2).slice(0, 4);
+  if (co === "Kindle" && kind === "Y") res.unitReplace = { units: someEnemies().map((u) => ({ units_id: u.units_id, units_hit_points: u.units_hit_points - 3 })) };
+  if (co === "Von Bolt") { res.unitReplace = { units: someEnemies().map((u) => ({ units_id: u.units_id, units_hit_points: u.units_hit_points - 3, units_moved: -1 })) }; res.missileCoords = [{ x: "11", y: "4" }]; }
+  return res;
+}
+// ---- mock replay mode (shaped like gameReplay.js: actionForward → handleResponse(next, queue, false)) ----
+let replayQueue = [];
+function actionForward() { const next = replayQueue.shift(); if (next) handleResponse(next, replayQueue, false); document.querySelector(".replay-next-action").textContent = replayQueue[0] ? replayQueue[0].action + " " + (replayQueue[0].coName || "") : "(end)"; }
+function updateGameState(gs) { playersInfo[1].players_co_power_on = "N"; playersInfo[2].players_co_power_on = "N"; }
+function openMockReplay(actions) {
+  replayQueue = actions.slice();
+  const rc = document.querySelector(".replay-controls"); rc.style.display = "flex";
+  rc.querySelector(".replay-forward-action").onclick = actionForward;
+  rc.querySelector(".replay-backward-action").onclick = () => updateGameState({});
+  window.addEventListener("keydown", (e) => { if (e.key === "ArrowRight") actionForward(); });
+  document.querySelector(".replay-next-action").textContent = replayQueue[0].action;
+}
+// replay-file spelling (playerID, weather) to check the script accepts it too
+function replayPower(co, kind, pid) { const r = powerRes(co, kind); r.playerID = pid || 1; delete r.playerId; if (r.weatherReplace) { r.weather = r.weatherReplace; delete r.weatherReplace; } return r; }
+
+function trigger(co, kind) { playersInfo[1].co_name = co; handleResponse(powerRes(co, kind)); }
+
+const src = params.get("src") || "remote";
+window.awbwPowerAnimConfig = { source: src, remoteBaseUrl: new URL("../assets/", location.href).href, debug: true, showPanelButton: true };
+
+const ctl = document.getElementById("controls");
+["Andy","Max","Sami","Nell","Hachi","Kanbei","Sonja","Sensei","Flak","Adder","Olaf","Grit","Colin","Eagle","Drake","Jess","Lash","Hawke","Sturm"]
+  .forEach((co) => ["Y", "S"].forEach((k) => {
+    const b = document.createElement("button"); b.textContent = co + " " + (k === "Y" ? "COP" : "SCOP");
+    b.onclick = () => trigger(co, k); ctl.appendChild(b);
+  }));
+</script>
+<script src="../awbw-power-animation.user.js"></script>
+<script>
+// optional auto-trigger + freeze for screenshots
+(async () => {
+  const co = params.get("co"), kind = params.get("kind");
+  if (!co) return;
+  for (let i = 0; i < 100 && !(window.awbwPowerAnim && window.awbwPowerAnim.status().hooked); i++) await new Promise((r) => setTimeout(r, 20));
+  await window.awbwPowerAnim.ready;
+  trigger(co, kind || "Y");
+  const t = params.get("t");
+  if (t !== null) document.getAnimations().forEach((a) => { a.pause(); a.currentTime = Number(t); });
+  document.title = "READY " + JSON.stringify(window.awbwPowerAnim.status());
+})();
+</script>
+</body>
+</html>
