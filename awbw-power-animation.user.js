@@ -9,6 +9,8 @@
 // @grant        none
 // @inject-into  page
 // @run-at       document-idle
+// @homepageURL  https://github.com/agmccar/AWBW-Power-Animation
+// @supportURL   https://github.com/agmccar/AWBW-Power-Animation/issues
 // ==/UserScript==
 
 /*

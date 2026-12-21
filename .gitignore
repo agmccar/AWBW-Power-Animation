@@ -12,6 +12,8 @@ reference/
 
 # --- Local-only notes ---
 DEPLOY.md
+# Raw screen recordings (the README GIFs in media/ are made from these)
+box-*.mp4
 
 # --- Tool output and caches ---
 ffprof/
