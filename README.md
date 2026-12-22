@@ -40,7 +40,7 @@ For the real look, set up the art below.
 ## Setting up the art
 
 The art is Nintendo's, so it isn't included here. Choose where the script gets it from in the settings panel:
-click the **✦** button at the bottom-right of a game page, then pick an **Art source**.
+click the **✦** button in the toolbar above the map (next to **Menu**), then pick an **Art source**.
 
 ### Option A: Remote URL (easiest)
 

@@ -11,6 +11,7 @@
     &src=placeholder     art source (default: remote = ../assets/)
     &t=700               pause every animation at 700 ms (for screenshots)
     &scale=3             map scale
+    &notoolbar=1         remove the mock map toolbar (tests the floating-button fallback)
 -->
 <style>
   body { font: 13px sans-serif; background: #333; color: #eee; margin: 10px; }
@@ -23,9 +24,28 @@
   .game-unit.moved b { filter: grayscale(.8) brightness(.7); }
   #controls { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; max-width: 900px; }
   #controls button { font-size: 11px; }
+  /* AWBW's toolbar button styles (main.css) */
+  #game-menu-controls section { display: flex; align-items: center; color: #000; }
+  #coords { margin-right: 5px; color: #eee; }
+  .game-tools-btn { align-items: center; background-color: #FFFFFF; border: 1px solid #888888; cursor: pointer; display: flex;
+    font-weight: 900; height: 30px; justify-content: center; position: relative; width: 34px; }
+  .game-tools-btn-text { bottom: 100%; color: white; visibility: hidden; position: absolute !important; background: rgb(75, 74, 74, 0.9);
+    font-weight: 400; z-index: 120; padding: 5px; text-align: left; white-space: pre; }
+  .game-tools-btn:hover .game-tools-btn-text { visibility: visible; }
+  .game-tools-btn:hover .game-tools-bg { filter: brightness(90%); background-color: rgb(250, 250, 250); }
+  .game-tools-bg { align-items: center; display: flex; justify-content: center; width: 100%; height: 100%; }
 </style>
 </head>
 <body>
+<!-- AWBW's map toolbar (shape copied from the live game page; images replaced by text) -->
+<div id="map-controls-container" style="margin: 40px 0 6px"><div id="game-menu-controls"><section>
+  <div id="coords">(00,00)</div>
+  <div id="zoom-in" class="game-tools-btn" style="border-right: none;"><div class="game-tools-bg">+</div><span class="game-tools-btn-text small_text">Zoom In</span></div>
+  <div id="zoom-out" class="game-tools-btn" style="border-right: none;"><div class="game-tools-bg">-</div><span class="game-tools-btn-text small_text">Zoom Out</span></div>
+  <div class="game-tools-btn"><div class="game-tools-bg zoom-level">2x</div><span class="game-tools-btn-text small_text">Zoom Level</span></div>
+  <div id="game-map-menu" style="position: relative; margin-left: 5px;"><div class="game-tools-btn" style="text-align: left; width: 96px;"><div class="game-tools-bg"><b>Menu</b></div></div></div>
+</section></div></div>
+<script>if (/notoolbar/.test(location.search)) document.getElementById("map-controls-container").remove();</script>
 <div id="gamemap-container"><div id="gamemap"></div></div>
 <div class="replay-controls" style="display:none;margin-top:6px">
   <button class="replay-backward-action">◀ action</button> <button class="replay-forward-action">action ▶</button>

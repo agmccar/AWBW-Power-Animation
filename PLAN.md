@@ -3,7 +3,7 @@
 Userscript that plays the Advance Wars 2 (GBA) CO Power / Super CO Power unit
 "sparkle + flash" effect on AWBW's game page when a power is activated.
 
-Status: development notes, kept for reference. The script is released (v0.5.1); sections are in the order they were
+Status: development notes, kept for reference. The script is released (v0.5.2); sections are in the order they were
 written, so earlier parts can be out of date where a later section or `CO_POWERS.md` says otherwise.
 
 ---
@@ -225,7 +225,7 @@ Outstanding capture: **Eagle COP with air units on the map.**
 - Timing data (family geometry, stagger, the four flash curves) is embedded in the script: numbers only, no art.
   Art comes from **remote** (`<base>/bursts/F*.png`, optional `<base>/manifest.json`) or **local import** (panel → files →
   IndexedDB). Sheets are size-checked; a missing/bad sheet falls back to the CSS placeholder for that family.
-- Settings: `CONFIG` block + panel (✦ button bottom-right) persisted in localStorage (`awbwPowerAnim.settings.v1`, only
+- Settings: `CONFIG` block + panel (✦ button in the map toolbar, after Menu; floats bottom-right if the toolbar is missing) persisted in localStorage (`awbwPowerAnim.settings.v1`, only
   values that differ from CONFIG). Panel has test buttons (player + CO override).
 - Debug: `awbwPowerAnim.play(pid, 'Y'|'S', co)`, `.plan()`, `.cancel()`, `.status()`, `.openSettings()`.
 - Tested on `tools/test_page.html` (a mock shaped like the new game.js) via headless Firefox + WebDriver BiDi

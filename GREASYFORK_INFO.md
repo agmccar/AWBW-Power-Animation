@@ -4,7 +4,7 @@ Plays **Advance Wars 2-style CO Power and Super CO Power animations** on [Advanc
 >
 > The animation art is Nintendo's, so this script doesn't contain it. Without art it plays a simple **placeholder** effect.
 >
-> To get the real look, click the **✦** button at the bottom-right of any AWBW game page, then choose an **Art source**:
+> To get the real look, click the **✦** button in the toolbar above the map (next to **Menu**) on any AWBW game page, then choose an **Art source**:
 >
 > - **Remote URL (easiest):** set it to **Remote URL** and paste this as the base URL:
 >   `https://raw.githubusercontent.com/agmccar/AWBW-Power-Animation-Sprites/main/`

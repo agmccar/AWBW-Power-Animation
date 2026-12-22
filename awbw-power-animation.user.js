@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AWBW Power Animation
 // @namespace    https://awbw.amarriner.com/
-// @version      0.5.1
+// @version      0.5.2
 // @description  Advance Wars 2-style CO Power / Super CO Power bursts on the units a power affects.
 // @author       Jargon
 // @license      MIT
@@ -14,7 +14,7 @@
 // ==/UserScript==
 
 /*
- * AWBW Power Animation v0.5.1, 2026-12-21
+ * AWBW Power Animation v0.5.2, 2026-12-22
  * by Jargon on AWBW. Please DM me on AWBW or make an issue on github for feedback/suggestions/bugs.
  * 
  * Full disclosure: this script was Claude-assisted. This section you're reading now was
@@ -81,7 +81,7 @@
   // Optional page-side override (used by tools/test_page.html): window.awbwPowerAnimConfig = {...}
   try { if (window.awbwPowerAnimConfig) for (const k of Object.keys(CONFIG)) if (k in window.awbwPowerAnimConfig) CONFIG[k] = window.awbwPowerAnimConfig[k]; } catch (e) { /* */ }
 
-  const VERSION = "0.5.1";
+  const VERSION = "0.5.2";
   const LOG = "[awbw-power-anim]";
   const STORE_KEY = "awbwPowerAnim.settings.v1";
   const FRAME_MS = 1000 / 59.7275; // one GBA frame
@@ -903,10 +903,9 @@
         visibility:hidden; background-repeat:repeat; image-rendering:pixelated; image-rendering:crisp-edges; }
       .pa-flash { position:absolute; left:0; top:0; right:0; bottom:0; z-index:202; pointer-events:none; background:#fff; opacity:0; }
 
-      #pa-btn { position:fixed; right:8px; bottom:8px; z-index:10000; width:26px; height:26px; border-radius:4px;
-        border:1px solid #888; background:#f4f4f4; color:#333; font:bold 13px/24px sans-serif; text-align:center;
-        cursor:pointer; opacity:.55; padding:0; }
-      #pa-btn:hover { opacity:1; }
+      #pa-btn .pa-btn-icon { font:bold 15px/1 sans-serif; color:#333; user-select:none; }
+      #pa-btn.pa-btn-float { position:fixed; right:8px; bottom:8px; z-index:10000; opacity:.55; }
+      #pa-btn.pa-btn-float:hover { opacity:1; }
       #pa-panel { position:fixed; right:8px; bottom:40px; z-index:10000; width:290px; padding:10px 12px;
         background:#fafafa; color:#222; border:1px solid #999; border-radius:4px; font:12px/1.4 sans-serif;
         box-shadow:0 2px 8px rgba(0,0,0,.25); }
@@ -1011,17 +1010,54 @@
       }
     });
 
-    const btn = document.createElement("button");
+    // Toolbar button, built like AWBW's own (Zoom In/Out, Menu) and placed where the sibling userscripts
+    // (Improved AWBW Music Player, AWBW Colorschemes & Themes) put theirs: appended to #game-map-menu's parent.
+    // If that toolbar isn't there, fall back to a small floating button in the window corner.
+    const btn = document.createElement("div");
     btn.id = "pa-btn";
-    btn.title = "Power animation settings";
-    btn.textContent = "✦";
-    btn.addEventListener("click", () => toggle());
-    if (settings.showPanelButton) document.body.appendChild(btn);
+    btn.className = "game-tools-btn";
+    btn.setAttribute("role", "button");
+    btn.setAttribute("aria-haspopup", "dialog");
+    btn.setAttribute("aria-expanded", "false");
+    btn.innerHTML = `<span class="game-tools-btn-text small_text">Power Animation settings</span>
+      <div class="game-tools-bg"><span class="pa-btn-icon">✦</span></div>`;
+    btn.addEventListener("click", (ev) => { ev.stopPropagation(); toggle(); });
+    if (settings.showPanelButton) {
+      const mapMenu = document.getElementById("game-map-menu");
+      const bar = mapMenu && mapMenu.parentNode;
+      if (bar) { btn.style.borderLeft = "none"; bar.appendChild(btn); }
+      else { btn.classList.add("pa-btn-float"); document.body.appendChild(btn); }
+    }
+
+    // Open the panel next to the button (below it, or above if there's no room), kept inside the window.
+    function positionPanel() {
+      if (!btn.isConnected || btn.classList.contains("pa-btn-float")) {
+        Object.assign(panel.style, { left: "", top: "", right: "", bottom: "" });
+        return;
+      }
+      const r = btn.getBoundingClientRect();
+      const pw = panel.offsetWidth || 316, ph = panel.offsetHeight || 300, m = 8;
+      const left = Math.max(m, Math.min(r.right - pw, window.innerWidth - pw - m));
+      let top = r.bottom + 6;
+      if (top + ph > window.innerHeight - m) top = Math.max(m, r.top - ph - 6);
+      Object.assign(panel.style, { left: left + "px", top: top + "px", right: "auto", bottom: "auto" });
+    }
+    const reposition = () => { if (panel.style.display !== "none") positionPanel(); };
+    window.addEventListener("resize", reposition);
+    window.addEventListener("scroll", reposition, true);
+    // Close on Escape or on a click outside the panel and button.
+    document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && panel.style.display !== "none") toggle(false); });
+    document.addEventListener("click", (ev) => {
+      if (panel.style.display === "none" || !ev.isTrusted) return;
+      if (!panel.contains(ev.target) && !btn.contains(ev.target)) toggle(false);
+    });
 
     function toggle(force) {
       const show = force !== undefined ? force : panel.style.display === "none";
       if (show) fillPlayers();
       panel.style.display = show ? "" : "none";
+      btn.setAttribute("aria-expanded", String(show));
+      if (show) positionPanel();
       updatePanelStatus();
     }
     panel.toggle = toggle;
