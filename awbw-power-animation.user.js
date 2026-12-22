@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AWBW Power Animation
 // @namespace    https://awbw.amarriner.com/
-// @version      0.6.0
+// @version      0.6.1
 // @description  Advance Wars 2-style CO Power / Super CO Power bursts on the units a power affects.
 // @author       Jargon
 // @license      MIT
@@ -14,7 +14,7 @@
 // ==/UserScript==
 
 /*
- * AWBW Power Animation v0.6.0, 2026-12-22
+ * AWBW Power Animation v0.6.1, 2026-12-22
  * by Jargon on AWBW. Please DM me on AWBW or make an issue on github for feedback/suggestions/bugs.
  * 
  * Full disclosure: this script was Claude-assisted. This section you're reading now was
@@ -88,7 +88,7 @@
   // Optional page-side override (used by tools/test_page.html): window.awbwPowerAnimConfig = {...}
   try { if (window.awbwPowerAnimConfig) for (const k of Object.keys(CONFIG)) if (k in window.awbwPowerAnimConfig) CONFIG[k] = window.awbwPowerAnimConfig[k]; } catch (e) { /* */ }
 
-  const VERSION = "0.6.0";
+  const VERSION = "0.6.1";
   const LOG = "[awbw-power-anim]";
   const STORE_KEY = "awbwPowerAnim.settings.v1";
   const FRAME_MS = 1000 / 59.7275; // one GBA frame
@@ -378,6 +378,9 @@
   }
   const SFX_NAMES = [...["scop", "scop_bh", ...new Set(Object.values(COP_SOUNDS))].flatMap((n) => [n + "_a", n + "_b"]),
     "grit_cop", "no_unit", "no_unit_sonja", "snow", "snow_start", "rain", "meteor", "missile_hit"];
+  // Overlapping bursts add up: at the same slider value ten of them measured ~6 dB louder than the music player's
+  // unit movement sounds, a lone burst ~1 dB. This brings a run of bursts within ~1.5 dB of them.
+  const SFX_GAIN = 0.6;
   const SFX_FADE_S = 0.005; // short fade where a sound cuts off its own previous copy, so it doesn't click
   const sfx = { requested: false, loadId: 0, buffers: {}, status: "", ctx: null, playId: 0, playing: new Set() };
 
@@ -481,7 +484,7 @@
     const late = (performance.now() - t0) / 1000;
     const start = ctx.currentTime - (late < 0.25 ? 0 : late);
     const master = ctx.createGain();
-    master.gain.value = mode.volume;
+    master.gain.value = mode.volume * SFX_GAIN;
     master.connect(ctx.destination);
     let n = 0;
     for (const s of list) {
@@ -503,6 +506,9 @@
     }
     dbg(`sound: ${n} scheduled at volume ${mode.volume}`);
   }
+
+  // Also from the 250 ms tick: pausing the music player stops our scheduled sounds too.
+  function stopSoundsIfPaused() { if (sfx.playing.size && !soundMode().on) stopSounds(); }
 
   function stopSounds() {
     sfx.playId++;
@@ -989,6 +995,7 @@
       if (data && data.action !== "Ping") flushWeather(); // never let another action run on stale weather
       let snap = null, pass = data;
       if (isPower) {
+        handledRes.delete(data); // stepping a replay back and forward hands us the same object again: it must animate again
         try { snap = snapshot(powerPid(data)); } catch (e) { dbg("snapshot failed", e); }
         try { pass = deferWeather(data); } catch (e) { dbg("deferWeather failed", e); pass = data; }
       }
@@ -1109,7 +1116,7 @@
       <h4>Power animation <small style="font-weight:normal;color:#777">v${VERSION}</small></h4>
       <label><input type="checkbox" data-k="enabled"> Enabled</label>
       <label><input type="checkbox" data-k="flashes"> Screen flashes</label>
-      <label><input type="checkbox" data-k="overlays"> CO overlays (Drake, Hawke, Olaf)</label>
+      <label><input type="checkbox" data-k="overlays"> CO overlays (Drake, Hawke, Olaf, Kindle)</label>
       <label class="pa-snd-mp"><input type="checkbox" data-k="sound"> Sounds (volume follows the music player)</label>
       <label class="pa-snd-own"><input type="checkbox" data-k="soundAlone"> Sounds</label>
       <label class="pa-snd-vol">Sound volume <input type="range" data-k="soundVolume" min="0" max="1" step="0.05"></label>
@@ -1302,7 +1309,7 @@
   function start() {
     let tries = 0;
     const tick = () => {
-      if (install()) { installResponseHook(); installReplayHooks(); buildPanel(); reloadAssets(); setInterval(() => { try { reconcilePulse(); loadSoundsIfNeeded(); } catch (e) { dbg(e); } }, 250); return; }
+      if (install()) { installResponseHook(); installReplayHooks(); buildPanel(); reloadAssets(); setInterval(() => { try { reconcilePulse(); loadSoundsIfNeeded(); stopSoundsIfPaused(); } catch (e) { dbg(e); } }, 250); return; }
       if (++tries < 120) setTimeout(tick, 250);
       else console.warn(LOG, "actionHandlers.Power not found; not a game page or AWBW changed");
     };
