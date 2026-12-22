@@ -192,3 +192,4 @@ Sturm: keep it how we have it; awbw doesn't match the cartridge anyway
   - impact: `10,16`, 6 more frames at 16, then 15→1 two frames per step (30 f).
   - The outline pulse starts 18 f after the impact peak (frame 43). AWBW draws nothing for Ex Machina (only Sturm is in its `powerAnimations`) and applies the HP/stun at once.
 - **Rachel SCOP, Sasha COP/SCOP:** the no-unit white flash. AWBW also draws nothing for Rachel's missiles.
+  Sounds (0.6.0): Rachel's and Von Bolt's SCOPs play the missile silo's impact on the (last) flash peak. Sasha's powers play Olaf's snow sound at the flash peak.

@@ -3,7 +3,7 @@
 Userscript that plays the Advance Wars 2 (GBA) CO Power / Super CO Power unit
 "sparkle + flash" effect on AWBW's game page when a power is activated.
 
-Status: development notes, kept for reference. The script is released (v0.5.2); sections are in the order they were
+Status: development notes, kept for reference. The script is released (v0.6.0); sections are in the order they were
 written, so earlier parts can be out of date where a later section or `CO_POWERS.md` says otherwise.
 
 ---
@@ -317,7 +317,16 @@ bursts into one sprite sheet + manifest (frame durations, sweep order and delay,
 - **Save states:** slot 1 = COP ready, slot 2 = SCOP ready.
 - **Sweep:** units animate **one after another in a sweep**, not all at once. We still need to capture the
   order (row by row? column by column? distance from HQ or cursor?) and the delay between units.
-- **Sound:** out of scope for v1.
+- **Sound:** out of scope for v1. *Added in 0.6.0:* while the Improved AWBW Music Player userscript is running (detected by its
+  `#music-player-iframe`), sounds follow its play/pause switch and SFX volume (`localStorage.musicPlayerSettings`).
+  Without it they are off by default, with our own checkbox and volume slider in the panel.
+  Files are ours: `<base>/sfx/<name>.ogg` or imported; missing files are silent. Burst sounds go by CO (see `COP_SOUNDS` in the
+  script), not by burst art, and alternate in pairs (`scop_a`, `scop_b`); each cuts off only its own previous copy.
+  `tools/render_sfx.py` renders them from the ROM (97 % match with a recording of one burst, 95 % with a nine-unit sweep).
+  `tools/capture_sound.lua` logs which sounds AW2 plays when. Overlays have no sound of their own. Weather sounds start at
+  the flash peak, no-unit sounds with the flash; Sturm's one meteor sound (launch, then rumble) starts with the fall. Adder's COP plays one sound on every burst;
+  Grit's COP and Drake's SCOP play one on every second burst (2nd, 4th, …). Dual Strike stand-ins:
+  Von Bolt's SCOP and Rachel's SCOP borrow the missile silo's impact (`missile_hit`), with its boom (15 f in) on the (last) flash peak; Sasha's COP and SCOP borrow Olaf's snow sound.
 - **Asset source:** configurable.
   1. **Remote**: a separate host (e.g. a GitHub repo / Pages / raw URL) serving the sprite sheets + a small JSON manifest
      (frame size, frame count, frame durations, flash curve, sweep timing).

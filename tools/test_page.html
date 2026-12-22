@@ -12,6 +12,8 @@
     &t=700               pause every animation at 700 ms (for screenshots)
     &scale=3             map scale
     &notoolbar=1         remove the mock map toolbar (tests the floating-button fallback)
+    &music=on|paused     pretend the Improved AWBW Music Player is running (leave out = not installed: our own sound settings apply)
+    &beep=1              generated test beep for missing sounds
 -->
 <style>
   body { font: 13px sans-serif; background: #333; color: #eee; margin: 10px; }
@@ -160,7 +162,11 @@ function replayPower(co, kind, pid) { const r = powerRes(co, kind); r.playerID =
 function trigger(co, kind) { playersInfo[1].co_name = co; handleResponse(powerRes(co, kind)); }
 
 const src = params.get("src") || "remote";
-window.awbwPowerAnimConfig = { source: src, remoteBaseUrl: new URL("../assets/", location.href).href, debug: true, showPanelButton: true };
+window.awbwPowerAnimConfig = { source: src, remoteBaseUrl: new URL("../assets/", location.href).href, debug: true, showPanelButton: true, testBeep: params.has("beep") };
+if (params.has("music")) {
+  const mp = document.createElement("iframe"); mp.id = "music-player-iframe"; mp.style.display = "none"; document.body.appendChild(mp);
+  localStorage.setItem("musicPlayerSettings", JSON.stringify({ isPlaying: params.get("music") === "on", sfxVolume: 0.3 }));
+}
 
 const ctl = document.getElementById("controls");
 ["Andy","Max","Sami","Nell","Hachi","Kanbei","Sonja","Sensei","Flak","Adder","Olaf","Grit","Colin","Eagle","Drake","Jess","Lash","Hawke","Sturm"]

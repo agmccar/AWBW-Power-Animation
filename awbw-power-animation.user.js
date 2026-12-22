@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AWBW Power Animation
 // @namespace    https://awbw.amarriner.com/
-// @version      0.5.2
+// @version      0.6.0
 // @description  Advance Wars 2-style CO Power / Super CO Power bursts on the units a power affects.
 // @author       Jargon
 // @license      MIT
@@ -14,7 +14,7 @@
 // ==/UserScript==
 
 /*
- * AWBW Power Animation v0.5.2, 2026-12-22
+ * AWBW Power Animation v0.6.0, 2026-12-22
  * by Jargon on AWBW. Please DM me on AWBW or make an issue on github for feedback/suggestions/bugs.
  * 
  * Full disclosure: this script was Claude-assisted. This section you're reading now was
@@ -49,6 +49,9 @@
  * - Art: PNG sprite sheets (one row, one frame per GBA frame) played with a steps() animation.
  *   No Nintendo art ships in this script: sheets come from a remote URL or a local import
  *   (IndexedDB). Without them a plain CSS placeholder burst plays.
+ * - Sound: while the Improved AWBW Music Player userscript is running we follow its on/off switch and SFX
+ *   volume. Without it, sound is off until turned on in our panel, which then has its own volume.
+ *   Either way we play our own files (sfx/*.ogg, next to the art). Missing files are silent.
  *
  * Debug (browser console on a game page):
  *   awbwPowerAnim.play(playerId, 'Y' | 'S', 'Andy')   // visual only, game state untouched
@@ -72,6 +75,10 @@
     maxSweepMs: 0,                // 0 = AW2 rhythm. Otherwise squeeze the stagger so the sweep fits.
     startDelayMs: 0,              // delay before the first effect (0 = under the event banner)
     meteorFlashDelayMs: 1500,     // AWBW's animMeteor hits at half of its 3000 ms
+    sound: true,                  // power sounds while the Improved AWBW Music Player is running (its switch and volume apply)
+    soundAlone: false,            // power sounds without the music player …
+    soundVolume: 0.4,             // … and their volume (0–1)
+    testBeep: false,              // a generated beep stands in for sound files that are missing (shown with debug on)
     pulse: true,                  // while a power is active, that player's unit outlines pulse black ↔ grey (AW2)
     pulseDarkThreshold: 16,       // outline = opaque pixel with r+g+b ≤ this (0–765). AWBW outlines are 0–8.
     showPanelButton: true,
@@ -81,7 +88,7 @@
   // Optional page-side override (used by tools/test_page.html): window.awbwPowerAnimConfig = {...}
   try { if (window.awbwPowerAnimConfig) for (const k of Object.keys(CONFIG)) if (k in window.awbwPowerAnimConfig) CONFIG[k] = window.awbwPowerAnimConfig[k]; } catch (e) { /* */ }
 
-  const VERSION = "0.5.2";
+  const VERSION = "0.6.0";
   const LOG = "[awbw-power-anim]";
   const STORE_KEY = "awbwPowerAnim.settings.v1";
   const FRAME_MS = 1000 / 59.7275; // one GBA frame
@@ -339,7 +346,169 @@
     dbg("assets", assets.status);
     updatePanelStatus();
   }
-  function reloadAssets() { assets.ready = loadAssets().catch((e) => console.error(LOG, e)); return assets.ready; }
+  function reloadAssets() { sfx.requested = false; assets.ready = loadAssets().catch((e) => console.error(LOG, e)); return assets.ready; }
+
+  // ---------------------------------------------------------------------------
+  // Sound. While the Improved AWBW Music Player userscript is running on this page we follow its play/pause
+  // switch and SFX volume (its player itself is private to it). Otherwise our own settings apply (off by
+  // default). Either way we play our own files:
+  //   <base>/sfx/<name>.ogg, or imported <name>.ogg. A missing file is silent.
+  // Which sound plays when comes from tools/capture_sound.lua logs of AW2. Burst sounds go by CO, not by
+  // burst art, and most come in pairs (_a, _b) that alternate from burst to burst. Overlays have no sound.
+  // ---------------------------------------------------------------------------
+  const COP_SOUNDS = {
+    Andy: "andy_cop", Sensei: "andy_cop",
+    Sami: "sami_cop", Lash: "sami_cop",
+    Max: "max_cop", Flak: "max_cop", Hawke: "max_cop",
+    Jess: "jess_cop", Eagle: "jess_cop",
+    Kanbei: "kanbei_cop", Nell: "nell_cop", Drake: "drake_cop",
+    // Dual Strike COs (not in AW2): the CO they borrow the burst from
+    Grimm: "nell_cop", Jake: "nell_cop", Javier: "nell_cop", Rachel: "nell_cop",
+    Jugger: "max_cop", Kindle: "max_cop",
+  };
+  const BLACK_HOLE = new Set(["Adder", "Flak", "Hawke", "Lash", "Jugger", "Kindle", "Koal"]);
+  // Powers logged with one sound instead of a pair: [name, step]. Step 1 = every burst; step 2 = the 2nd, 4th, 6th …
+  // (the other half of the pair is silent). Koal borrows Adder's.
+  const SINGLE_SOUNDS = { "Adder Y": ["andy_cop_b", 1], "Koal Y": ["andy_cop_b", 1], "Grit Y": ["grit_cop", 2], "Drake S": ["drake_cop_a", 2] };
+  const MISSILE_BOOM_MS = 15 * FRAME_MS; // missile_hit has a quiet lead-in; the boom comes this far in
+  const NO_UNIT_PEAK_F = 15; // the no-unit flash is fully white this many frames in
+  function burstSound(co, kind) {
+    if (kind !== "S") return COP_SOUNDS[co] || null;
+    return BLACK_HOLE.has(co) ? "scop_bh" : "scop";
+  }
+  const SFX_NAMES = [...["scop", "scop_bh", ...new Set(Object.values(COP_SOUNDS))].flatMap((n) => [n + "_a", n + "_b"]),
+    "grit_cop", "no_unit", "no_unit_sonja", "snow", "snow_start", "rain", "meteor", "missile_hit"];
+  const SFX_FADE_S = 0.005; // short fade where a sound cuts off its own previous copy, so it doesn't click
+  const sfx = { requested: false, loadId: 0, buffers: {}, status: "", ctx: null, playId: 0, playing: new Set() };
+
+  // null = not running. It adds this iframe once it has started; its saved settings alone would outlive an uninstall.
+  function musicPlayer() {
+    if (!document.getElementById("music-player-iframe")) return null;
+    let s = {};
+    try { s = JSON.parse(localStorage.getItem("musicPlayerSettings") || "{}") || {}; } catch (e) { /* ignore */ }
+    const v = Number(s.sfxVolume ?? 0.4); // 0.4 = its default
+    return { on: s.isPlaying === true, volume: Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.4 };
+  }
+
+  // wanted: the user's checkbox for the current situation. on: sounds would play right now.
+  function soundMode() {
+    const mp = musicPlayer();
+    return mp ? { mp, wanted: settings.sound, on: settings.sound && mp.on, volume: mp.volume }
+      : { mp, wanted: settings.soundAlone, on: settings.soundAlone, volume: Math.min(1, Math.max(0, settings.soundVolume)) };
+  }
+
+  // Called from the 250 ms tick: the music player starts later than we do, and the files are only fetched if wanted.
+  function loadSoundsIfNeeded() {
+    if (sfx.requested || !settings.enabled || !soundMode().wanted) return;
+    sfx.requested = true;
+    loadSounds().catch((e) => console.warn(LOG, "sounds not loaded", e));
+  }
+  async function loadSounds() {
+    const id = ++sfx.loadId;
+    const buffers = {};
+    const base = settings.source === "remote" && settings.remoteBaseUrl.trim().replace(/\/?$/, "/");
+    const local = settings.source === "local" ? await idbAll().catch(() => ({})) : {};
+    const decoder = new OfflineAudioContext(1, 1, 48000); // decodes without needing a user gesture
+    await Promise.all(SFX_NAMES.map(async (name) => {
+      try {
+        let data = null;
+        if (base && base !== "/") { const r = await fetch(base + "sfx/" + name + ".ogg"); if (r.ok) data = await r.arrayBuffer(); }
+        else if (local[name + ".ogg"]) data = await local[name + ".ogg"].arrayBuffer();
+        if (data) buffers[name] = await decoder.decodeAudioData(data);
+      } catch (e) { dbg("sound not usable:", name, e); }
+    }));
+    if (id !== sfx.loadId) return; // the source changed meanwhile
+    sfx.buffers = buffers;
+    sfx.status = `${Object.keys(buffers).length}/${SFX_NAMES.length} sounds`;
+    dbg("sounds", sfx.status, Object.keys(buffers));
+    updatePanelStatus();
+  }
+
+  function soundStatus() {
+    const m = soundMode();
+    if (!m.wanted) return "sound off";
+    return (sfx.status || "sounds loading") + (m.on ? "" : " (music player is paused)");
+  }
+
+  function beepBuffer(ctx) {
+    if (sfx.beep) return sfx.beep;
+    const n = Math.round(ctx.sampleRate * 0.12);
+    const buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = 0.5 * Math.sin((2 * Math.PI * 880 * i) / ctx.sampleRate) * Math.min(1, i / 100) * (1 - i / n);
+    return (sfx.beep = buf);
+  }
+
+  // [{ name, at, until? }] in ms from the start of the power
+  function planSounds(plan) {
+    // AW2 alternates the two sounds of a pair; each restarts itself, cutting off its previous copy (logged with mGBA)
+    const single = SINGLE_SOUNDS[plan.co + " " + plan.kind];
+    const set = burstSound(plan.co, plan.kind);
+    // a lone unit still gets the sound, even where AW2 would leave the first burst silent
+    const heard = single ? plan.bursts.filter((b, i) => (i + 1) % single[1] === 0 || plan.bursts.length === 1) : [];
+    const list = single ? heard.map((b, i) => ({ name: single[0], at: b.at, until: heard[i + 1] && heard[i + 1].at }))
+      : !set ? [] : plan.bursts.map((b, i) => ({ name: set + (i % 2 ? "_b" : "_a"), at: b.at, until: plan.bursts[i + 2] && plan.bursts[i + 2].at }));
+    if (settings.flashes) for (const f of plan.flashes) {
+      if (f.name === "no_unit") {
+        const peak = f.at + NO_UNIT_PEAK_F * FRAME_MS;
+        // Dual Strike stand-ins: Rachel's missiles get the missile silo's impact, Sasha gets Olaf's snow
+        if (plan.co === "Rachel") list.push({ name: "missile_hit", at: peak - MISSILE_BOOM_MS });
+        else if (plan.co === "Sasha") list.push({ name: "snow", at: peak });
+        // the music player adds its own gold rush sound to Colin's COP: don't play two
+        else if (!(plan.co === "Colin" && plan.kind === "Y" && musicPlayer())) list.push({ name: plan.co === "Sonja" ? "no_unit_sonja" : "no_unit", at: f.at });
+      } else if (f.name === "weather") {
+        if (plan.co === "Olaf" && plan.kind === "Y") list.push({ name: "snow_start", at: f.at });
+        list.push({ name: plan.co === "Olaf" ? "snow" : "rain", at: f.at + WEATHER_PEAK_F * FRAME_MS });
+      } else if (f.name === "meteor") { // one sound for the launch and the rumble: from the start of the fall
+        list.push({ name: "meteor", at: Math.max(0, f.at - settings.meteorFlashDelayMs) });
+      } else if (f.name === "vonbolt") { // the missile silo's impact, on the last flash
+        list.push({ name: "missile_hit", at: f.at + VONBOLT_IMPACT_F * FRAME_MS - MISSILE_BOOM_MS });
+      }
+    }
+    return list.filter((s) => sfx.buffers[s.name] || settings.testBeep);
+  }
+
+  async function playSounds(plan) {
+    const mode = soundMode();
+    if (!mode.on || !mode.volume) return;
+    const list = planSounds(plan);
+    if (!list.length) return;
+    const id = ++sfx.playId, t0 = performance.now();
+    const ctx = sfx.ctx || (sfx.ctx = new AudioContext());
+    // Until the user has interacted with the page the browser keeps this pending; anything overdue by then is dropped.
+    if (ctx.state !== "running") await ctx.resume();
+    if (id !== sfx.playId) return; // cancelled or replaced while waiting
+    // Audio can take a moment to start the first time: then play everything slightly late rather than lose the first bursts.
+    const late = (performance.now() - t0) / 1000;
+    const start = ctx.currentTime - (late < 0.25 ? 0 : late);
+    const master = ctx.createGain();
+    master.gain.value = mode.volume;
+    master.connect(ctx.destination);
+    let n = 0;
+    for (const s of list) {
+      const when = start + s.at / 1000;
+      if (when < ctx.currentTime - 0.05) continue;
+      const src = ctx.createBufferSource(), gain = ctx.createGain();
+      src.buffer = sfx.buffers[s.name] || beepBuffer(ctx);
+      src.connect(gain).connect(master);
+      src.start(Math.max(when, ctx.currentTime));
+      if (s.until !== undefined) {
+        const end = start + s.until / 1000;
+        gain.gain.setValueAtTime(1, end);
+        gain.gain.linearRampToValueAtTime(0, end + SFX_FADE_S);
+        src.stop(end + SFX_FADE_S);
+      }
+      sfx.playing.add(src);
+      src.onended = () => { sfx.playing.delete(src); gain.disconnect(); };
+      n++;
+    }
+    dbg(`sound: ${n} scheduled at volume ${mode.volume}`);
+  }
+
+  function stopSounds() {
+    sfx.playId++;
+    for (const src of sfx.playing) { try { src.stop(); } catch (e) { /* */ } }
+    sfx.playing.clear();
+  }
 
   // ---------------------------------------------------------------------------
   // Targets
@@ -520,6 +689,7 @@
 
   function cancelAll() {
     flushWeather();
+    stopSounds();
     for (const rec of [...active]) { rec.anims.forEach((a) => { try { a.cancel(); } catch (e) { /* */ } }); rec.el.remove(); active.delete(rec); }
   }
 
@@ -616,6 +786,7 @@
     for (const b of plan.bursts) playBurst(map, b, plan.family, plan.kind);
     if (settings.flashes) for (const f of plan.flashes) playFlash(map, f.name, f.at);
     if (settings.overlays && plan.overlay) playOverlay(map, plan.overlay);
+    playSounds(plan).catch((e) => console.warn(LOG, "sound failed", e));
     const now = performance.now();
     pulse.startAt[plan.pid] = now + plan.pulseAt;
     if (debugPulseMs) pulse.forcedUntil[plan.pid] = now + plan.pulseAt + debugPulseMs;
@@ -782,7 +953,7 @@
   }
   function stopForReplayStep(why) {
     flushWeather();
-    if (!active.size) return;
+    if (!active.size && !sfx.playing.size) return;
     dbg("replay step: cancel", why);
     cancelAll();
     // the user moved on: an active power's outline pulse shows straight away
@@ -912,6 +1083,7 @@
       #pa-panel h4 { margin:0 0 8px; font-size:13px; }
       #pa-panel label { display:block; margin:4px 0; }
       #pa-panel input[type=text], #pa-panel select { width:100%; box-sizing:border-box; font-size:12px; }
+      #pa-panel input[type=range] { width:150px; vertical-align:middle; }
       #pa-panel .pa-row { display:flex; gap:6px; margin-top:6px; }
       #pa-panel .pa-row > * { flex:1; }
       #pa-panel button { font-size:12px; padding:2px 4px; cursor:pointer; }
@@ -924,7 +1096,7 @@
   let panel = null;
   function updatePanelStatus(msg) {
     if (!panel) return;
-    panel.querySelector(".pa-status").textContent = msg || "Assets: " + assets.status;
+    panel.querySelector(".pa-status").textContent = msg || `Assets: ${assets.status}; ${soundStatus()}`;
   }
 
   function buildPanel() {
@@ -938,9 +1110,13 @@
       <label><input type="checkbox" data-k="enabled"> Enabled</label>
       <label><input type="checkbox" data-k="flashes"> Screen flashes</label>
       <label><input type="checkbox" data-k="overlays"> CO overlays (Drake, Hawke, Olaf)</label>
+      <label class="pa-snd-mp"><input type="checkbox" data-k="sound"> Sounds (volume follows the music player)</label>
+      <label class="pa-snd-own"><input type="checkbox" data-k="soundAlone"> Sounds</label>
+      <label class="pa-snd-vol">Sound volume <input type="range" data-k="soundVolume" min="0" max="1" step="0.05"></label>
       <label><input type="checkbox" data-k="pulse"> Outline pulse while a power is active</label>
       <label><input type="checkbox" data-k="respectAnimationSetting"> Follow AWBW's animation setting</label>
       <label><input type="checkbox" data-k="debug"> Debug logging (browser console)</label>
+      <label class="pa-debug"><input type="checkbox" data-k="testBeep"> Test beep for missing sounds</label>
       <label>Art source
         <select data-k="source">
           <option value="placeholder">Placeholder (no game art)</option>
@@ -951,8 +1127,8 @@
         <input type="text" data-k="remoteBaseUrl" placeholder="https://example.org/awbw-power-anim/"></label>
       <div class="pa-local">
         <div class="pa-row"><button data-a="import">Import files…</button><button data-a="clear">Clear imported</button></div>
-        <input type="file" multiple accept=".png,.json" style="display:none">
-        <div style="font-size:11px;color:#666">Pick files from bursts/ and overlays/ (imports add up).</div>
+        <input type="file" multiple accept=".png,.json,.ogg" style="display:none">
+        <div style="font-size:11px;color:#666">Pick files from bursts/, overlays/ and sfx/ (imports add up).</div>
       </div>
       <div class="pa-status"></div>
       <hr>
@@ -962,6 +1138,11 @@
     document.body.appendChild(panel);
 
     const syncVisibility = () => {
+      const mp = !!musicPlayer();
+      panel.querySelector(".pa-snd-mp").style.display = mp ? "" : "none";
+      panel.querySelector(".pa-snd-own").style.display = mp ? "none" : "";
+      panel.querySelector(".pa-snd-vol").style.display = !mp && settings.soundAlone ? "" : "none";
+      panel.querySelector(".pa-debug").style.display = settings.debug ? "" : "none";
       panel.querySelector(".pa-remote").style.display = settings.source === "remote" ? "" : "none";
       panel.querySelector(".pa-local").style.display = settings.source === "local" ? "" : "none";
     };
@@ -969,21 +1150,25 @@
       const k = el.dataset.k;
       if (el.type === "checkbox") el.checked = !!settings[k]; else el.value = settings[k];
       el.addEventListener("change", () => {
-        settings[k] = el.type === "checkbox" ? el.checked : el.value;
+        settings[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
         saveSettings();
         syncVisibility();
         if (k === "source" || k === "remoteBaseUrl") reloadAssets();
+        if (k === "enabled" || k === "sound" || k === "soundAlone") { if (!settings.enabled || !soundMode().wanted) stopSounds(); updatePanelStatus(); }
         reconcilePulse();
       });
     });
     syncVisibility();
 
     const fileInput = panel.querySelector("input[type=file]");
+    // Stored under the names the loaders look up: F1.png, drake_cop.png, scop_a.ogg, manifest.json
+    const storeName = (f) => f.name.toLowerCase().replace(/^f(?=\d)/, "F");
+    const usable = (n) => n === "manifest.json" || /^F\d+\.png$/.test(n) || (n.endsWith(".png") && !!OVERLAYS[n.slice(0, -4)]) || (n.endsWith(".ogg") && SFX_NAMES.includes(n.slice(0, -4)));
     fileInput.addEventListener("change", async () => {
-      const files = [...fileInput.files].filter((f) => /^(F\d+\.png|manifest\.json)$/i.test(f.name) || OVERLAYS[f.name.toLowerCase().replace(/\.png$/, "")]);
-      if (!files.length) { updatePanelStatus("No usable files. Expected F1.png … F11.png, the overlays (drake_cop.png, kindle_cop.png …) and optionally manifest.json."); return; }
+      const files = [...fileInput.files].filter((f) => usable(storeName(f)));
+      if (!files.length) { updatePanelStatus("No usable files. Expected F1.png … F11.png, the overlays (drake_cop.png, kindle_cop.png …), sounds (scop_a.ogg, rain.ogg …) and optionally manifest.json."); return; }
       try {
-        await idbTx("readwrite", (st) => { files.forEach((f) => st.put(f, /^f\d/i.test(f.name) ? f.name.replace(/^f/, "F").replace(/\.PNG$/, ".png") : f.name.toLowerCase())); });
+        await idbTx("readwrite", (st) => { files.forEach((f) => st.put(f, storeName(f))); });
         updatePanelStatus(`Imported ${files.length} file(s)…`);
       } catch (e) { updatePanelStatus("Import failed: " + e); return; }
       fileInput.value = "";
@@ -1054,7 +1239,7 @@
 
     function toggle(force) {
       const show = force !== undefined ? force : panel.style.display === "none";
-      if (show) fillPlayers();
+      if (show) { fillPlayers(); syncVisibility(); } // the music player may have started since
       panel.style.display = show ? "" : "none";
       btn.setAttribute("aria-expanded", String(show));
       if (show) positionPanel();
@@ -1085,7 +1270,7 @@
     cancel: cancelAll,
     reloadAssets,
     get ready() { return assets.ready; },
-    status: () => ({ pulsing: document.querySelectorAll("#gamemap .pa-pulse").length, hooked: !!(P.actionHandlers && P.actionHandlers.Power && P.actionHandlers.Power.__awbwPowerAnim), assets: assets.status, active: active.size }),
+    status: () => ({ pulsing: document.querySelectorAll("#gamemap .pa-pulse").length, hooked: !!(P.actionHandlers && P.actionHandlers.Power && P.actionHandlers.Power.__awbwPowerAnim), assets: assets.status, sound: soundStatus(), active: active.size }),
     openSettings: () => panel && panel.toggle(true),
     last: null,
     diag() {
@@ -1093,7 +1278,7 @@
       let aao = {};
       try { for (const id of Object.keys(pi)) aao[id] = P.areAnimationsOn ? P.areAnimationsOn(id) : "n/a"; } catch (e) { aao = String(e); }
       return JSON.stringify({
-        version: VERSION, settings, assets: assets.status, ua: navigator.userAgent,
+        version: VERSION, settings, assets: assets.status, sound: soundStatus(), musicPlayer: musicPlayer(), audioContext: sfx.ctx && sfx.ctx.state, ua: navigator.userAgent,
         hooked: !!(ah && ah.Power && ah.Power.__awbwPowerAnim), handleResponseHooked: !!(window.handleResponse && window.handleResponse.__awbwPowerAnim),
         powerSeenVia: hookInfo.powerSeenVia,
         handlersSameObject: ah === hookInfo.handlersObj, powerIsAwbwOriginal: !!ah && ah.Power === hookInfo.origPower,
@@ -1117,7 +1302,7 @@
   function start() {
     let tries = 0;
     const tick = () => {
-      if (install()) { installResponseHook(); installReplayHooks(); buildPanel(); reloadAssets(); setInterval(() => { try { reconcilePulse(); } catch (e) { dbg(e); } }, 250); return; }
+      if (install()) { installResponseHook(); installReplayHooks(); buildPanel(); reloadAssets(); setInterval(() => { try { reconcilePulse(); loadSoundsIfNeeded(); } catch (e) { dbg(e); } }, 250); return; }
       if (++tries < 120) setTimeout(tick, 250);
       else console.warn(LOG, "actionHandlers.Power not found; not a game page or AWBW changed");
     };
