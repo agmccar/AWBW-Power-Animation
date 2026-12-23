@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AWBW Power Animation
 // @namespace    https://awbw.amarriner.com/
-// @version      0.6.1
+// @version      0.7.0
 // @description  Advance Wars 2-style CO Power / Super CO Power bursts on the units a power affects.
 // @author       Jargon
 // @license      MIT
@@ -14,7 +14,7 @@
 // ==/UserScript==
 
 /*
- * AWBW Power Animation v0.6.1, 2026-12-22
+ * AWBW Power Animation v0.7.0, 2026-12-23
  * by Jargon on AWBW. Please DM me on AWBW or make an issue on github for feedback/suggestions/bugs.
  * 
  * Full disclosure: this script was Claude-assisted. This section you're reading now was
@@ -52,6 +52,9 @@
  * - Sound: while the Improved AWBW Music Player userscript is running we follow its on/off switch and SFX
  *   volume. Without it, sound is off until turned on in our panel, which then has its own volume.
  *   Either way we play our own files (sfx/*.ogg, next to the art). Missing files are silent.
+ *   The music player's own power sounds (AW1's jingle, Colin's gold rush) are blocked while ours play.
+ * - Power banner (on by default, can be turned off): AW2's full-screen CO artwork sequence, drawn frame by frame on a
+ *   canvas over the map. It takes the place of AWBW's event box, and everything else waits until it ends.
  *
  * Debug (browser console on a game page):
  *   awbwPowerAnim.play(playerId, 'Y' | 'S', 'Andy')   // visual only, game state untouched
@@ -75,7 +78,12 @@
     maxSweepMs: 0,                // 0 = AW2 rhythm. Otherwise squeeze the stagger so the sweep fits.
     startDelayMs: 0,              // delay before the first effect (0 = under the event banner)
     meteorFlashDelayMs: 1500,     // AWBW's animMeteor hits at half of its 3000 ms
+    banner: "box",                // AW2's power banner before the effects: "off" | "box" | "full" (letterboxed over the board)
+    bannerWhen: "notlive",        // "always" | "notlive" (not while playing or watching a live game) | "replays"
+    portraits: "aw2",             // "aw1" | "aw2" | "ds": whose CO artwork the banner shows
+    portraitsJp: false,           // the Japanese designs, for the COs that have one in AW1 or Dual Strike
     sound: true,                  // power sounds while the Improved AWBW Music Player is running (its switch and volume apply)
+    replacePlayerSound: true,     // block the music player's own power sounds while ours play
     soundAlone: false,            // power sounds without the music player …
     soundVolume: 0.4,             // … and their volume (0–1)
     testBeep: false,              // a generated beep stands in for sound files that are missing (shown with debug on)
@@ -88,7 +96,7 @@
   // Optional page-side override (used by tools/test_page.html): window.awbwPowerAnimConfig = {...}
   try { if (window.awbwPowerAnimConfig) for (const k of Object.keys(CONFIG)) if (k in window.awbwPowerAnimConfig) CONFIG[k] = window.awbwPowerAnimConfig[k]; } catch (e) { /* */ }
 
-  const VERSION = "0.6.1";
+  const VERSION = "0.7.0";
   const LOG = "[awbw-power-anim]";
   const STORE_KEY = "awbwPowerAnim.settings.v1";
   const FRAME_MS = 1000 / 59.7275; // one GBA frame
@@ -230,6 +238,11 @@
     get gameAnims() { try { return typeof gameAnims !== "undefined" ? gameAnims : window.gameAnims; } catch (e) { return "TDZ"; } },
     get replayAnims() { try { return typeof replayAnims !== "undefined" ? replayAnims : window.replayAnims; } catch (e) { return "TDZ"; } },
     get freezeGame() { try { return typeof freezeGame !== "undefined" ? freezeGame : window.freezeGame; } catch (e) { return "TDZ"; } },
+    // AWBW's event box ("X activated Y's Z!"): its queue, timer and per-CO map animations (Sturm's meteor)
+    get eventQueue() { try { return typeof eventQueue !== "undefined" ? eventQueue : undefined; } catch (e) { return undefined; } },
+    get eventBoxOpen() { try { return typeof eventScreenDisplayed !== "undefined" ? !!eventScreenDisplayed : false; } catch (e) { return false; } },
+    get eventBoxTimer() { try { return typeof eventScreenCloseTimer !== "undefined" ? eventScreenCloseTimer : undefined; } catch (e) { return undefined; } },
+    get powerAnimations() { try { return typeof powerAnimations !== "undefined" ? powerAnimations : undefined; } catch (e) { return undefined; } },
     get maxY() { try { return typeof maxY !== "undefined" ? maxY : window.maxY; } catch (e) { return undefined; } },
   };
 
@@ -251,6 +264,41 @@
     try { localStorage.setItem(STORE_KEY, JSON.stringify(diff)); } catch (e) { /* ignore */ }
   }
   const settings = loadSettings();
+
+  // ---------------------------------------------------------------------------
+  // Power banner: names for the Test buttons (real powers bring their own name), [COP, SCOP]
+  // ---------------------------------------------------------------------------
+  const POWER_NAMES = {
+    Andy: ["Hyper Repair", "Hyper Upgrade"], Max: ["Max Force", "Max Blast"], Sami: ["Double Time", "Victory March"], Nell: ["Lucky Star", "Lady Luck"],
+    Hachi: ["Barter", "Merchant Union"], Olaf: ["Blizzard", "Winter Fury"], Grit: ["Snipe Attack", "Super Snipe"], Colin: ["Gold Rush", "Power of Money"],
+    Sasha: ["Market Crash", "War Bonds"], Kanbei: ["Morale Boost", "Samurai Spirit"], Sonja: ["Enhanced Vision", "Counter Break"],
+    Sensei: ["Copter Command", "Airborne Assault"], Grimm: ["Knuckleduster", "Haymaker"], Jake: ["Beat Down", "Block Rock"], Javier: ["Tower Shield", "Tower of Power"],
+    Rachel: ["Lucky Lass", "Covering Fire"], Eagle: ["Lightning Drive", "Lightning Strike"], Drake: ["Tsunami", "Typhoon"], Jess: ["Turbo Charge", "Overdrive"],
+    Flak: ["Brute Force", "Barbaric Blow"], Lash: ["Terrain Tactics", "Prime Tactics"], Adder: ["Sideslip", "Sidewinder"], Hawke: ["Black Wave", "Black Storm"],
+    Sturm: ["Meteor Strike", "Meteor Strike"], Jugger: ["Overclock", "System Crash"], Kindle: ["Urban Blight", "High Society"], Koal: ["Forced March", "Trail of Woe"],
+    "Von Bolt": ["", "Ex Machina"],
+  };
+  // Art, all optional: <base>/banner/<name>.png. Portraits are in banner/portraits/<set>/<set>_<co>.png.
+  const BANNER_SHARED = { lines: [256, 160], fire: [256, 256], super: [256, 64], power: [256, 64] };
+  // font.png (441x65): A-Z over a-z in 16x32 cells, 17 px apart across and 33 px down.
+  const FONT_SIZE = [441, 65], FONT_INSET = { i: 4, l: 4, t: 1 };  // blank columns left of a letter that AW2 itself starts at 0
+  function fontCell(c) {
+    const i = /^[A-Za-z]$/.test(c) ? c.toLowerCase().charCodeAt(0) - 97 : -1;
+    return i < 0 ? null : { x: i * 17, y: c >= "a" ? 33 : 0, inset: FONT_INSET[c] || 0 };
+  }
+  const portraitKey = (co) => String(co).toLowerCase().replace(/[^a-z]/g, "");
+  const PORTRAIT_KEYS = Object.keys(POWER_NAMES).map(portraitKey);
+  // No game has every CO: a CO missing from the chosen set comes from AW2, else from Dual Strike.
+  // The set is in the file name too, because imported files lose their folder.
+  const PORTRAIT_SETS = {
+    aw1: { w: 128, jp: ["nell", "olaf", "grit", "drake", "kanbei", "sonja"], has: (k) => ["andy", "max", "sami", "nell", "eagle", "olaf", "grit", "drake", "kanbei", "sonja", "sturm"].includes(k) },
+    aw2: { w: 128, jp: [], has: (k) => !["jake", "rachel", "sasha", "grimm", "javier", "jugger", "koal", "kindle", "vonbolt"].includes(k) },
+    ds: { w: 144, jp: ["olaf", "grit", "sonja"], has: (k) => k !== "sturm" },
+  };
+  // The files to try for a CO, best first.
+  const portraitFiles = (k) => [...new Set([settings.portraits, "aw2", "ds"])].filter((s) => PORTRAIT_SETS[s] && PORTRAIT_SETS[s].has(k)).flatMap((s) =>
+    [...(settings.portraitsJp && PORTRAIT_SETS[s].jp.includes(k) ? [k + "_jp"] : []), k].map((f) => ({ path: `portraits/${s}/${s}_${f}.png`, w: PORTRAIT_SETS[s].w })));
+  const isPortraitFile = (n) => { const m = /^(aw1|aw2|ds)_([a-z]+)(_jp)?\.png$/.exec(n); return !!m && PORTRAIT_KEYS.includes(m[2]) && (!m[3] || PORTRAIT_SETS[m[1]].jp.includes(m[2])); };
 
   // ---------------------------------------------------------------------------
   // IndexedDB (local import)
@@ -346,7 +394,49 @@
     dbg("assets", assets.status);
     updatePanelStatus();
   }
-  function reloadAssets() { sfx.requested = false; assets.ready = loadAssets().catch((e) => console.error(LOG, e)); return assets.ready; }
+
+  // Banner art, fetched only when the banner is on. A missing portrait or letter gets a placeholder; without the
+  // shared pictures there is no banner and AWBW's own box shows as usual.
+  const bannerArt = { requested: false, loadId: 0, images: {}, portraits: {}, font: null, status: "", ready: Promise.resolve(), blobUrls: [] };
+  function loadBannerIfNeeded() {
+    if (bannerArt.requested || !settings.enabled || settings.banner === "off") return;
+    bannerArt.requested = true;
+    bannerArt.ready = loadBanner().catch((e) => console.warn(LOG, "banner art not loaded", e));
+  }
+  async function loadBanner() {
+    const id = ++bannerArt.loadId, blobUrls = [];
+    const base = settings.source === "remote" && settings.remoteBaseUrl.trim().replace(/\/?$/, "/");
+    const local = settings.source === "local" ? await idbAll().catch(() => ({})) : {};
+    const picture = (path, w, h) => new Promise((res) => {
+      let url = null;
+      if (base && base !== "/") url = base + "banner/" + path;
+      else { const blob = local[path.split("/").pop()]; if (blob) { url = URL.createObjectURL(blob); blobUrls.push(url); } }
+      if (!url) { res(null); return; }
+      const img = new Image();
+      img.onload = () => res(img.naturalWidth === w && img.naturalHeight === h ? img : null);
+      img.onerror = () => res(null);
+      img.src = url;
+    });
+    const images = {}, portraits = {};
+    const [font] = await Promise.all([
+      picture("font.png", ...FONT_SIZE),
+      ...Object.entries(BANNER_SHARED).map(async ([k, [w, h]]) => { images[k] = await picture(k + ".png", w, h); }),
+      ...PORTRAIT_KEYS.map(async (k) => {
+        for (const { path, w } of portraitFiles(k)) if ((portraits[k] = await picture(path, w, 160))) break;
+      }),
+    ]);
+    if (id !== bannerArt.loadId) { blobUrls.forEach((u) => URL.revokeObjectURL(u)); return; } // the source changed meanwhile
+    bannerArt.blobUrls.forEach((u) => URL.revokeObjectURL(u));
+    Object.assign(bannerArt, { images, portraits, font, blobUrls });
+    const n = PORTRAIT_KEYS.filter((k) => portraits[k]).length;
+    const missing = [...Object.keys(BANNER_SHARED).filter((k) => !images[k]), ...(font ? [] : ["font"])];
+    bannerArt.status = missing.length ? `banner art missing (${missing.join(", ")}): AWBW's box shows instead` : `banner: ${n}/${PORTRAIT_KEYS.length} portraits`;
+    dbg(bannerArt.status);
+    updatePanelStatus();
+  }
+  const bannerArtOk = (kind) => !!bannerArt.font && (kind === "S" ? Object.keys(BANNER_SHARED).every((k) => bannerArt.images[k]) : !!bannerArt.images.lines);
+
+  function reloadAssets() { bannerArt.requested = false; bannerArt.loadId++; bannerArt.images = {}; bannerArt.font = null; bannerArt.status = ""; loadBannerIfNeeded(); sfx.requested = false; assets.ready = loadAssets().catch((e) => console.error(LOG, e)); return assets.ready; }
 
   // ---------------------------------------------------------------------------
   // Sound. While the Improved AWBW Music Player userscript is running on this page we follow its play/pause
@@ -376,7 +466,8 @@
     if (kind !== "S") return COP_SOUNDS[co] || null;
     return BLACK_HOLE.has(co) ? "scop_bh" : "scop";
   }
-  const SFX_NAMES = [...["scop", "scop_bh", ...new Set(Object.values(COP_SOUNDS))].flatMap((n) => [n + "_a", n + "_b"]),
+  const BANNER_SOUNDS = ["banner_start", "banner_start_bh", "banner_letter", "banner_out"];
+  const SFX_NAMES = [...BANNER_SOUNDS, ...["scop", "scop_bh", ...new Set(Object.values(COP_SOUNDS))].flatMap((n) => [n + "_a", n + "_b"]),
     "grit_cop", "no_unit", "no_unit_sonja", "snow", "snow_start", "rain", "meteor", "missile_hit"];
   // Overlapping bursts add up: at the same slider value ten of them measured ~6 dB louder than the music player's
   // unit movement sounds, a lone burst ~1 dB. This brings a run of bursts within ~1.5 dB of them.
@@ -456,8 +547,8 @@
         // Dual Strike stand-ins: Rachel's missiles get the missile silo's impact, Sasha gets Olaf's snow
         if (plan.co === "Rachel") list.push({ name: "missile_hit", at: peak - MISSILE_BOOM_MS });
         else if (plan.co === "Sasha") list.push({ name: "snow", at: peak });
-        // the music player adds its own gold rush sound to Colin's COP: don't play two
-        else if (!(plan.co === "Colin" && plan.kind === "Y" && musicPlayer())) list.push({ name: plan.co === "Sonja" ? "no_unit_sonja" : "no_unit", at: f.at });
+        // the music player adds its own gold rush sound to Colin's COP: unless we blocked it, don't play two
+        else if (!(plan.co === "Colin" && plan.kind === "Y" && !plan.test && musicPlayer() && !rival.blocked.has("co-gold-rush"))) list.push({ name: plan.co === "Sonja" ? "no_unit_sonja" : "no_unit", at: f.at });
       } else if (f.name === "weather") {
         if (plan.co === "Olaf" && plan.kind === "Y") list.push({ name: "snow_start", at: f.at });
         list.push({ name: plan.co === "Olaf" ? "snow" : "rain", at: f.at + WEATHER_PEAK_F * FRAME_MS });
@@ -467,13 +558,22 @@
         list.push({ name: "missile_hit", at: f.at + VONBOLT_IMPACT_F * FRAME_MS - MISSILE_BOOM_MS });
       }
     }
-    return list.filter((s) => sfx.buffers[s.name] || settings.testBeep);
+    return list;
   }
 
-  async function playSounds(plan) {
+  // The SCOP banner's sounds: as the wipe starts, as each letter lands (a space ticks too), and as the letters fly apart.
+  // Frames from an mGBA recording. AW2's COP banner has none.
+  function planBannerSounds(co, kind, text) {
+    if (kind !== "S") return [];
+    const bh = BLACK_HOLE.has(co) || co === "Sturm" || co === "Von Bolt", at = (f) => f * FRAME_MS;
+    return [{ name: bh ? "banner_start_bh" : "banner_start", at: 0 }, ...[...text].map((c, k) => ({ name: "banner_letter", at: at(218 + 8 * k) })),
+      { name: "banner_out", at: at(bannerTimeline(text, kind).exit - 2) }];
+  }
+
+  async function playSounds(wanted) {
     const mode = soundMode();
     if (!mode.on || !mode.volume) return;
-    const list = planSounds(plan);
+    const list = wanted.filter((s) => sfx.buffers[s.name] || settings.testBeep);
     if (!list.length) return;
     const id = ++sfx.playId, t0 = performance.now();
     const ctx = sfx.ctx || (sfx.ctx = new AudioContext());
@@ -514,6 +614,66 @@
     sfx.playId++;
     for (const src of sfx.playing) { try { src.stop(); } catch (e) { /* */ } }
     sfx.playing.clear();
+  }
+
+  // The music player's own sounds for a power would play over ours: AW1's jingle (with its AW1 soundtrack) and the gold rush
+  // at Colin's COP. Its Howler library is on the page, so for a moment after a power we block just those two. Howler only
+  // knows them by blob: URLs, so we tell them apart by length, read from the copies the player keeps in its own database.
+  // If any of this changes or is missing, nothing is blocked and both play, as before.
+  const RIVAL_SOUNDS = ["power-activate-aw1-cop", "co-gold-rush"], RIVAL_MS = 2500; // the gold rush comes 800 ms after the power
+  const rival = { lengths: {}, blocked: new Set(), until: 0, learning: false, learnedAt: -Infinity };
+
+  function isRivalSound(howl) {
+    if (howl._loop || (howl._onend && howl._onend.length)) return false; // a theme song
+    const src = String(howl._src), len = howl._duration;
+    return [...rival.blocked].some((n) => src.includes(`/${n}.ogg`) || (len > 0 && Math.abs(len - rival.lengths[n]) < 0.002));
+  }
+  // Called from the 250 ms tick and as a power arrives.
+  function hookRival() {
+    const proto = window.Howl && window.Howl.prototype;
+    if (!proto || typeof proto.play !== "function" || !musicPlayer()) return false;
+    if (!proto.play.__awbwPowerAnim) {
+      const orig = proto.play;
+      proto.play = function () {
+        try { if (performance.now() < rival.until && isRivalSound(this)) { dbg("music player's power sound blocked"); return null; } } catch (e) { dbg(e); }
+        return orig.apply(this, arguments);
+      };
+      proto.play.__awbwPowerAnim = true;
+    }
+    return true;
+  }
+  // The player saves a sound in its database when it first plays it, so look again now and then until both are known.
+  async function learnRival() {
+    if (rival.learning || performance.now() - rival.learnedAt < 10000 || RIVAL_SOUNDS.every((n) => rival.lengths[n])) return;
+    rival.learning = true;
+    let db = null;
+    try {
+      db = await new Promise((res, rej) => {
+        const r = indexedDB.open("awbw_music_player");
+        r.onupgradeneeded = () => r.transaction.abort();           // not there yet: never create it in the player's place
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      db.onversionchange = () => db.close();
+      const get = (fn) => new Promise((res, rej) => { const r = fn(db.transaction("music", "readonly").objectStore("music")); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const keys = await get((st) => st.getAllKeys());
+      for (const n of RIVAL_SOUNDS) {
+        const key = !rival.lengths[n] && keys.find((k) => String(k).endsWith(`/${n}.ogg`));
+        if (key) rival.lengths[n] = (await new OfflineAudioContext(1, 1, 48000).decodeAudioData(await (await get((st) => st.get(key))).arrayBuffer())).duration;
+      }
+      dbg("music player's power sounds known:", rival.lengths);
+    } catch (e) { dbg("music player's sounds not read", e); }
+    if (db) db.close();
+    rival.learning = false;
+    rival.learnedAt = performance.now();
+  }
+  const replacingRival = () => { const m = soundMode(); return settings.enabled && settings.replacePlayerSound && !!m.mp && m.on && m.volume > 0; };
+  function blockRival(res) { // just before AWBW and the music player handle a power
+    rival.blocked.clear(); rival.until = 0;
+    if (!replacingRival() || !Object.keys(sfx.buffers).length || skipReason(res) || !hookRival()) return;
+    // the gold rush only if we are sure to recognise it, because then ours plays instead
+    for (const n of RIVAL_SOUNDS) if (n !== "co-gold-rush" || (rival.lengths[n] && sfx.buffers.no_unit && settings.flashes)) rival.blocked.add(n);
+    rival.until = performance.now() + RIVAL_MS;
   }
 
   // ---------------------------------------------------------------------------
@@ -694,8 +854,9 @@
   }
 
   function cancelAll() {
+    endBanner(false, "cancelled");
     flushWeather();
-    stopSounds();
+    if (!bannerFinishing) stopSounds();                  // the banner's last sound rings on into the bursts, as in AW2
     for (const rec of [...active]) { rec.anims.forEach((a) => { try { a.cancel(); } catch (e) { /* */ } }); rec.el.remove(); active.delete(rec); }
   }
 
@@ -792,11 +953,295 @@
     for (const b of plan.bursts) playBurst(map, b, plan.family, plan.kind);
     if (settings.flashes) for (const f of plan.flashes) playFlash(map, f.name, f.at);
     if (settings.overlays && plan.overlay) playOverlay(map, plan.overlay);
-    playSounds(plan).catch((e) => console.warn(LOG, "sound failed", e));
+    playSounds(planSounds(plan)).catch((e) => console.warn(LOG, "sound failed", e));
     const now = performance.now();
     pulse.startAt[plan.pid] = now + plan.pulseAt;
     if (debugPulseMs) pulse.forcedUntil[plan.pid] = now + plan.pulseAt + debugPulseMs;
     reconcilePulse();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Power banner (AW2's CO artwork sequence; PLAN.md section 3i). Everything is a function of the GBA frame number, drawn on
+  // one 240x160 canvas. The timing depends only on the length of the power's name (checked against all 37 captures).
+  // ---------------------------------------------------------------------------
+  const SCREEN_W = 240, SCREEN_H = 160;
+  const BANNER_BLUE = "rgb(49,99,148)";
+  const NARROW = "il";                                             // 8 px wide; every other letter is 15
+  const POP = [128, 144, 163, 184, 204, 224, 240, 252];            // COP letters: size = 256/v (2x → 1x)
+  // Portrait x (rests at 104)
+  const COP_IN = [232, 227, 223, 218, 214, 210, 206, 202, 198, 194, 190, 186, 183, 179, 176, 172, 169, 166, 162, 159, 156, 154, 151,
+    148, 145, 143, 140, 138, 136, 133, 131, 129, 127, 125, 123, 122, 120, 118, 117, 115, 114, 113, 112, 110, 109, 108, 108, 107, 106,
+    106, 105, 105];
+  const COP_OUT = [104, 104, 104, 104, 103, 103, 102, 101, 100, 98, 97, 95, 93, 92, 89, 87, 85, 82, 80, 77, 74, 71, 67, 64, 60, 57, 53,
+    49, 44, 40, 36, 31, 26, 21, 16, 11, 5, 0, -6, -12, -18, -24, -31, -37, -44, -50, -57, -65, -72, -79, -87, -95, -102, -110, -119,
+    -127];
+  const SCOP_IN = [-8, -3, 2, 6, 10, 15, 19, 23, 27, 31, 34, 38, 41, 45, 48, 52, 55, 58, 61, 64, 66, 69, 72, 74, 76, 79, 81, 83, 85, 87, 89, 90,
+    92, 94, 95, 96, 97, 99, 100, 101, 101, 102, 103, 103];
+  // "SUPER POWER" wipe: x of the top half (the bottom half mirrors it). It wraps from frame 30 on.
+  const WIPE = [-256, -251, -246, -239, -234, -228, -220, -214, -207, -199, -192, -185, -176, -169, -161, -151, -143, -134, -124, -115, -106, -95,
+    -86, -76, -64, -54, -43, -31, -20, -9, 4, 15, 27, 41, 53, 66, 80, 93, 106, 121, 134, 148, 164, 178, 193, 209, 224, 239, 256,
+    0, -2, -4, -6, -8, -6, -4, -2, 0, -2, -4, -2, 0, -2, 0];
+  // SCOP letters fly right to left, down, left to right, up, in turn; each leaves a copy at its place as it passes.
+  const FLY = [[240, 232, 220, 206, 190, 171, 149, 126, 99, 70, 39, 5], [-32, -26, -18, -8, 3, 16, 32, 48, 67, 88, 110, 134],
+    [-32, -10, 13, 36, 58, 81, 104, 126, 149, 172, 194, 217], [160, 144, 128, 112, 96, 80, 64, 48, 32, 16, 0, -16]];
+  const SCATTER = [1, 3, 6, 9, 13, 18, 24, 30, 37, 45, 54, 63, 73, 84, 96], SCATTER_DIR = [[1, 1], [-1, -1], [-1, 1], [1, -1]];
+  const BAR = [8, 8, 16, 32, 40, 56, 72, 88, 112, 128, 152, 176, 208, 240];
+  // Heat haze: the fire picture is shifted per row by up to 2 px, a 256-row wave that climbs 2 rows per frame.
+  // [first row of the wave, x, y] (solved from the screenshots without a single mismatch)
+  const HAZE = [[0, -1, -1], [19, -1, -2], [27, -2, -2], [96, -1, -2], [104, -1, -1], [125, 0, 0], [147, 0, 1], [155, 1, 1], [189, 1, 2],
+    [190, 1, 1], [224, 0, 1], [232, 0, 0], [254, -1, -1]];
+  const FIRE_START = 102;
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  function bannerLayout(text, kind) {
+    const chars = [...text], xs = [];
+    let x = 0;
+    for (const c of chars) { xs.push(x); x += NARROW.includes(c) ? 8 : 15; }
+    const x0 = kind === "S" ? Math.floor(SCREEN_W / 2 - x / 2) : 8;
+    return chars.map((c, i) => ({ c, x: xs[i] + x0 }));
+  }
+
+  function bannerTimeline(text, kind) {
+    const n = [...text].length;
+    if (kind === "S") {
+      const exit = Math.max(206 + 8 * (n - 1) + 105, 383);
+      return { exit, bar: exit - 80, whiteOut: exit + 46, reveal: exit + 71, total: exit + 78 };
+    }
+    const exit = Math.max(290 - 12 * n, 74 + 4 * n);
+    const fade = exit + 4 * (n - 1) + 13;
+    return { exit, fade, total: fade + 30 };
+  }
+
+  // ctx: 240x160 2D context. b = { text, kind: "Y"|"S", art }. Returns how opaque the letterbox bars are (0–1).
+  function drawBanner(ctx, f, b) {
+    const S = b.kind === "S", art = b.art, L = b.letters || (b.letters = bannerLayout(b.text, b.kind)), T = b.time || (b.time = bannerTimeline(b.text, b.kind));
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, SCREEN_W, SCREEN_H);
+
+    const white = (level) => { if (level > 0) { ctx.globalAlpha = level / 16; ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, SCREEN_W, SCREEN_H); ctx.globalAlpha = 1; } };
+    const lines = (ofs, alpha) => {
+      ctx.globalAlpha = alpha;
+      if (art.lines) for (let x = -(ofs % 256); x < SCREEN_W; x += 256) ctx.drawImage(art.lines, x, 0);
+      else { ctx.fillStyle = "#f82800"; ctx.fillRect(0, 0, SCREEN_W, SCREEN_H); }
+      ctx.globalAlpha = 1;
+    };
+    const portrait = (x, alpha) => {
+      ctx.globalAlpha = alpha;
+      if (art.portrait) {
+        const pad = (art.portrait.width - 128) / 2;                // Dual Strike's are 144 wide: move them a bit further, so they clear the edges too
+        ctx.drawImage(art.portrait, pad ? Math.round(104 - pad + (x - 104) * 17 / 16) : x, 0);
+      }
+      else {                                                       // placeholder: a plain bust
+        ctx.fillStyle = "#555"; ctx.strokeStyle = "#111"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x + 14, 161); ctx.lineTo(x + 24, 92); ctx.lineTo(x + 104, 92); ctx.lineTo(x + 114, 161); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(x + 64, 50, 32, 0, 7); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = "#ddd"; ctx.font = "bold 36px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("?", x + 64, 52);
+      }
+      ctx.globalAlpha = 1;
+    };
+    const glyph = (c, x, y, scale = 1) => {
+      if (c === " ") return;
+      const w = 16 * scale, h = 32 * scale, X = x + 8 - w / 2, Y = y + 16 - h / 2;
+      const cell = art.font && fontCell(c);
+      if (cell) { ctx.drawImage(art.font, cell.x, cell.y, 16, 32, X - cell.inset * scale, Y, w, h); return; }
+      ctx.save();                                                  // placeholder letter
+      ctx.translate(x + 8, y + 16); ctx.scale(scale, scale);
+      ctx.font = "bold 20px monospace"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.lineJoin = "round"; ctx.lineWidth = 5; ctx.strokeStyle = BANNER_BLUE; ctx.fillStyle = "#fff";
+      ctx.strokeText(c, 0, 1); ctx.fillText(c, 0, 1);
+      ctx.restore();
+    };
+
+    if (!S) {
+      const alpha = f < T.fade ? clamp((f + 1) >> 1, 0, 16) : clamp(15 - ((f - T.fade) >> 1), 0, 16);
+      lines(24 * (f + (f < 63 ? 1 : 0)), alpha / 16);                // AW2 drops a frame as it loads the letters
+      if (f >= 64) {
+        const out = f - T.exit;
+        const x = out >= 0 ? COP_OUT[out] : f - 64 < COP_IN.length ? COP_IN[f - 64] : 104;
+        if (x !== undefined) portrait(x, 1);
+      }
+      L.forEach((l, k) => {
+        const tin = f - 64 - 4 * k, tout = f - T.exit - 4 * k;
+        if (tin < 0 || tout > 7) return;
+        glyph(l.c, l.x, 64, tin < 8 ? 256 / POP[tin] : tout >= 1 ? 256 / POP[8 - tout] : 1);
+      });
+      return alpha / 16;
+    }
+
+    if (f < FIRE_START) {                                          // the wipe, over the map
+      const x = WIPE[Math.min(f, WIPE.length - 1)];
+      const half = (img, y, X, colour) => {
+        for (const d of f < 30 ? [0] : [-256, 0, 256]) {
+          if (img) ctx.drawImage(img, X + d, y);
+          else { ctx.fillStyle = colour; ctx.fillRect(X + d, y, 256, 64); }
+        }
+      };
+      half(art.super, 16, x, "#fff"); half(art.power, 80, -x, "#fff");
+      const level = f < 66 ? 0 : clamp(((f - 66) >> 1) + 1, 0, 16);
+      white(level);
+      return level / 16;
+    }
+    if (f >= T.reveal) {                                           // white fades off the map
+      const level = clamp(14 - 2 * (f - T.reveal), 0, 16);
+      white(level);
+      return level / 16;
+    }
+
+    if (art.fire) {
+      for (let i = 0; i < HAZE.length; i++) {
+        const [row, dx, dy] = HAZE[i], n = (i + 1 < HAZE.length ? HAZE[i + 1][0] : 256) - row;
+        for (let y = ((row - 2 * f - 176) % 256 + 256) % 256 - 256; y < SCREEN_H; y += 256) {
+          if (y + n <= 0) continue;
+          ctx.save();
+          ctx.beginPath(); ctx.rect(0, y, SCREEN_W, n); ctx.clip();
+          for (const X of [-dx - 256, -dx, 256 - dx]) for (const Y of [-dy - 256, -dy]) ctx.drawImage(art.fire, X, Y);
+          ctx.restore();
+        }
+      }
+    } else { ctx.fillStyle = "#e07000"; ctx.fillRect(0, 0, SCREEN_W, SCREEN_H); }
+    if (f >= 191) lines(24 * (f - 190), clamp(((f - 191) >> 3) + 1, 0, 8) / 16);
+    if (f >= 142) portrait(f - 142 < SCOP_IN.length ? SCOP_IN[f - 142] : 104, clamp(Math.floor((f - 142) / 3), 0, 16) / 16);
+
+    ctx.fillStyle = BANNER_BLUE;
+    const bin = f - T.bar, bout = f - T.exit;
+    if (bin >= 0 && bout <= BAR.length) {
+      if (bout < 1) { const w = BAR[Math.min(bin, BAR.length - 1)]; ctx.fillRect(SCREEN_W - w, 64, w, 8); ctx.fillRect(0, 88, w, 8); }
+      else { const w = SCREEN_W - BAR[bout - 1]; ctx.fillRect(0, 64, w, 8); ctx.fillRect(SCREEN_W - w, 88, w, 8); }
+    }
+    L.forEach((l, k) => {
+      if (bout >= 0) {
+        const d = SCATTER[bout], [sx, sy] = SCATTER_DIR[k % 4];
+        if (d !== undefined) glyph(l.c, l.x + sx * d, 64 + sy * d);
+        return;
+      }
+      const t = f - 206 - 8 * k, dir = k % 4;
+      if (t < 0) return;
+      const p = FLY[dir][t], home = dir % 2 ? 64 : l.x;
+      if (p === undefined || (dir === 0 || dir === 3 ? p < home : p > home)) glyph(l.c, l.x, 64);
+      if (p !== undefined) glyph(l.c, dir % 2 ? l.x : p, dir % 2 ? p : 64);
+    });
+    white(f < 140 ? clamp(15 - ((f - 110) >> 1), 0, 16) : clamp(f - T.whiteOut, 0, 16));
+    return 1;
+  }
+
+  // The banner on screen: { el, raf, timer, rest, box, startedAt, pid }. rest() starts the power's own effects.
+  let banner = null, bannerFinishing = false;
+
+  function bannerWanted(kind) {
+    if (settings.banner === "off" || !settings.enabled || !bannerArtOk(kind) || !gamemapEl()) return false;
+    return settings.bannerWhen === "always" || replayOpen() || (settings.bannerWhen === "notlive" && !isLiveGame());
+  }
+
+  // Live games are played in one sitting, on a clock of minutes. The game info menu gives the timer's settings, e.g. "5m + 2m/turn"
+  // (live) or "10d + 2d/turn". The running clock wouldn't do: it shrinks in slow games too. Titles only decide if there is no timer.
+  function isLiveTimer(text) { // null = not understood
+    const m = /^\s*([^+]*\d[^+]*?)\s*(?:\+\s*(.*?))?\s*(?:\/\s*turn)?\s*$/i.exec(text || "");
+    const minutes = (s) => { let t = null; for (const [, n, u] of String(s || "").matchAll(/(\d+(?:\.\d+)?)\s*([dhms])/gi)) t += n * { d: 1440, h: 60, m: 1, s: 1 / 60 }[u.toLowerCase()]; return t; };
+    const bank = m && minutes(m[1]);
+    return bank === null ? null : bank < 1440 && (minutes(m[2]) || 0) < 60;
+  }
+  function isLiveGame() {
+    const label = [...document.querySelectorAll("td")].find((td) => td.textContent.trim() === "Game Timer:");
+    const live = isLiveTimer(label && label.nextElementSibling && label.nextElementSibling.textContent);
+    if (live !== null) return live;
+    const title = document.querySelector(".game-header-header");
+    return /live (league|queue)/i.test(title ? title.textContent : "");
+  }
+
+  // AWBW's event box stays "open" but hidden while the banner plays, so later events (next turn, game over) wait in its queue.
+  const callAwbw = (name) => { try { if (typeof window[name] === "function") window[name](); } catch (e) { console.warn(LOG, name, e); } };
+  function holdEventBox(res) {
+    if (!P.eventBoxOpen) return null;
+    const el = document.querySelector(".event-screen"), q = P.eventQueue;
+    if (!el) return null;
+    // Another event was still showing: the power's own box is waiting in the queue, and the banner replaces it.
+    const mine = q && q.findIndex((ev) => ev && res && ev.co === res.coName && String(ev.text).endsWith(` activated ${res.coName}'s ${res.powerName}!`));
+    if (mine >= 0 && q) q.splice(mine, 1);
+    clearTimeout(P.eventBoxTimer);
+    el.classList.add("pa-event-held");
+    return { el, own: !(mine >= 0), at: performance.now() };
+  }
+  // reveal: the banner was cut off almost at once, so let AWBW's box say what happened after all
+  function releaseEventBox(box, reveal) {
+    if (!box) return;
+    box.el.classList.remove("pa-event-held");
+    if (!P.eventBoxOpen) return;                       // AWBW closed it itself (replay step)
+    if (!reveal || !box.own) { callAwbw("closeEventScreen"); return; }
+    const timer = setTimeout(() => callAwbw("closeEventScreen"), Math.max(0, 5000 - (performance.now() - box.at)));
+    try { eventScreenCloseTimer = timer; } catch (e) { dbg("event box timer not replaced", e); } // so AWBW's own click handler clears it
+  }
+
+  // Ends the banner. next: start the power's effects now (finished, skipped, or another action came in); otherwise drop them.
+  function endBanner(next, why) {
+    const b = banner;
+    if (!b) return;
+    banner = null;
+    cancelAnimationFrame(b.raf);
+    clearTimeout(b.timer);
+    b.el.remove();
+    dbg("banner ends:", why);
+    releaseEventBox(b.box, why === "action" && performance.now() - b.startedAt < 1000);
+    bannerFinishing = why === "finished";
+    if (!bannerFinishing) stopSounds();
+    if (next) { try { b.rest(); } catch (e) { console.error(LOG, e); } bannerFinishing = false; } else pulse.startAt[b.pid] = 0;
+  }
+
+  function playBanner({ pid, kind, co, text, res, rest, still }) {
+    endBanner(false, "replaced");
+    ensureStyle();
+    const map = gamemapEl(), mapW = P.maxX * 16, mapH = P.maxY * 16, full = settings.banner === "full";
+    const fit = Math.min(mapW / SCREEN_W, mapH / SCREEN_H), scale = full ? fit : Math.min(1, fit);
+    const w = SCREEN_W * scale, h = SCREEN_H * scale;
+    const el = document.createElement("div");
+    el.className = "pa-banner" + (full ? " pa-banner-full" : "");
+    Object.assign(el.style, { width: mapW + "px", height: mapH + "px" });
+    map.appendChild(el);
+    let left = (mapW - w) / 2, top = (mapH - h) / 2;
+    if (!full) { // centre it on the part of the board that is in view, as far as the board allows
+      const r = el.getBoundingClientRect(), c = map.parentElement.getBoundingClientRect(), k = r.width / mapW || 1;
+      const mid = (a, b, lo, hi, size, len) => { const x0 = Math.max(a, lo, 0), x1 = Math.min(b, hi); return x1 > x0 ? clamp(((x0 + x1) / 2 - a) / k - size / 2, 0, len - size) : (len - size) / 2; };
+      left = Math.round(mid(r.left, r.right, c.left, Math.min(c.right, window.innerWidth), w, mapW));
+      top = Math.round(mid(r.top, r.bottom, c.top, Math.min(c.bottom, window.innerHeight), h, mapH));
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = SCREEN_W; canvas.height = SCREEN_H;
+    canvas.title = "Click to skip";
+    Object.assign(canvas.style, { left: left + "px", top: top + "px", width: w + "px", height: h + "px" });
+    const bars = [];
+    if (full) {
+      for (const [x, y, bw, bh] of left > top ? [[0, 0, left, mapH], [left + w, 0, left, mapH]] : [[0, 0, mapW, top], [0, top + h, mapW, top]]) {
+        const d = document.createElement("div");
+        d.className = "pa-banner-bar";
+        Object.assign(d.style, { left: x + "px", top: y + "px", width: bw + "px", height: bh + "px" });
+        el.appendChild(d); bars.push(d);
+      }
+    }
+    el.appendChild(canvas);
+    // a click skips the banner and must not reach the map underneath
+    for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "touchend", "contextmenu"]) el.addEventListener(type, (e) => e.stopPropagation());
+    el.addEventListener("click", (e) => { e.stopPropagation(); endBanner(true, "click"); });
+
+    const ctx = canvas.getContext("2d");
+    const art = { ...bannerArt.images, font: bannerArt.font, portrait: bannerArt.portraits[portraitKey(co)] };
+    const b = { text, kind, art }, totalMs = bannerTimeline(text, kind).total * FRAME_MS;
+    const show = (f) => { const o = drawBanner(ctx, f, b); for (const d of bars) d.style.opacity = o; };
+    const now = performance.now(), me = banner = { el, raf: 0, timer: 0, rest, box: holdEventBox(res), startedAt: now, pid };
+    pulse.startAt[pid] = Infinity;                       // the outline pulse waits for the effects
+    reconcilePulse();
+    if (still !== undefined) { show(still); return; }  // one frame, for tests
+    playSounds(planBannerSounds(co, kind, text)).catch((e) => console.warn(LOG, "sound failed", e));
+    let last = -1;
+    const tick = () => {
+      if (banner !== me) return;
+      const f = Math.max(0, Math.floor((performance.now() - now) / FRAME_MS));
+      if (f !== last) { show(f); last = f; }
+      me.raf = requestAnimationFrame(tick);
+    };
+    tick();
+    me.timer = setTimeout(() => { if (banner === me) endBanner(true, "finished"); }, totalMs); // also fires in a hidden tab
   }
 
   // ---------------------------------------------------------------------------
@@ -895,14 +1340,36 @@
     const plan = buildPlan(pid, kind, res.coName, res, snap);
     api.last = { res, plan };
     if (plan) dbg(`play: ${plan.bursts.length} bursts (${plan.family || "none"}), flashes [${plan.flashes.map((f) => f.name)}], pulse in ${Math.round(plan.pulseAt)} ms, art ${assets.urls[plan.family] ? "sheet" : "placeholder"}`);
-    play(plan);
-    // AW2 changes the weather at the peak of the weather flash; AWBW's own change was held back (see deferWeather)
-    const d = deferredWeather.get(res);
-    if (d && plan) {
-      const wf = plan.flashes.find((f) => f.name === "weather");
-      scheduleWeather(d.code, wf ? wf.at + WEATHER_PEAK_F * FRAME_MS : 0);
-      d.scheduled = true;
-    }
+    if (!plan) return;
+    const d = deferredWeather.get(res), meteor = heldMeteor;
+    heldMeteor = null;
+    const start = () => {
+      if (pendingWeather && pendingWeather.banner) pendingWeather = null;
+      if (meteor && meteor.run) meteor.run();
+      play(plan);
+      // AW2 changes the weather at the peak of the weather flash; AWBW's own change was held back (see deferWeather)
+      if (d) {
+        const wf = settings.flashes && plan.flashes.find((f) => f.name === "weather");
+        scheduleWeather(d.code, wf ? wf.at + WEATHER_PEAK_F * FRAME_MS : 0);
+      }
+    };
+    if (d) d.scheduled = true;
+    if (!bannerWanted(kind)) { start(); return; }
+    if (settings.cancelOnNewPower) cancelAll();
+    if (d) pendingWeather = { code: d.code, banner: true }; // applied at once if the banner is cancelled
+    playBanner({ pid, kind, co: res.coName, text: bannerText(res.coName, kind, res.powerName), res, rest: start });
+  }
+  const bannerText = (co, kind, name) => String(name || (POWER_NAMES[co] || [])[kind === "S" ? 1 : 0] || co).slice(0, 16);
+
+  // AWBW animates Sturm's meteor itself, as soon as the power arrives. With a banner it has to wait too: while AWBW handles the
+  // power, its animation function is swapped for one that only remembers the call.
+  let heldMeteor = null; // { run, restore }
+  function holdMeteor(res) {
+    const pa = P.powerAnimations, orig = pa && pa[res.coName], kind = res.coPower === "S" ? "S" : "Y";
+    if (typeof orig !== "function" || !bannerWanted(kind) || skipReason(res)) return;
+    const h = heldMeteor = { run: null, restore: () => { if (pa[res.coName] === stub) pa[res.coName] = orig; } };
+    const stub = function () { const args = arguments; h.run = () => { try { orig.apply(null, args); } catch (e) { console.warn(LOG, e); } }; };
+    pa[res.coName] = stub;
   }
 
   // ---------------------------------------------------------------------------
@@ -936,7 +1403,8 @@
   }
   // Called before AWBW sees a Power action. Returns the object to hand to AWBW.
   function deferWeather(data) {
-    if (!data || !data.weatherReplace || !settings.flashes || skipReason(data)) return data;
+    if (!data || !data.weatherReplace || skipReason(data)) return data;
+    if (!settings.flashes && !bannerWanted(data.coPower === "S" ? "S" : "Y")) return data;
     const copy = Object.assign({}, data);
     delete copy.weatherReplace;
     deferredWeather.set(data, { code: data.weatherReplace.weatherCode, scheduled: false });
@@ -958,8 +1426,7 @@
     return !!rc && getComputedStyle(rc).display !== "none";
   }
   function stopForReplayStep(why) {
-    flushWeather();
-    if (!active.size && !sfx.playing.size) return;
+    if (!active.size && !sfx.playing.size && !banner) { flushWeather(); return; }
     dbg("replay step: cancel", why);
     cancelAll();
     // the user moved on: an active power's outline pulse shows straight away
@@ -978,7 +1445,10 @@
     if (!res || handledRes.has(res)) return;
     handledRes.add(res);
     hookInfo.powerSeenVia[via] = (hookInfo.powerSeenVia[via] || 0) + 1;
+    const held = heldMeteor;
+    if (held) held.restore();
     try { onPower(res, snap); } catch (e) { console.error(LOG, e); }
+    if (held && heldMeteor === held) { heldMeteor = null; if (held.run) held.run(); } // no banner after all
     const d = deferredWeather.get(res);
     if (d && !d.scheduled) { d.scheduled = true; scheduleWeather(d.code, 0); }
   }
@@ -992,11 +1462,14 @@
         const h = P.actionHandlers && P.actionHandlers[data.action];
         dbg(`action ${data.action}` + (isPower ? ` (playNext ${playNext}) → actionHandlers.Power wrapped: ${!!(h && h.__awbwPowerAnim)}` : ""));
       }
+      if (data && data.action !== "Ping") endBanner(true, "action"); // the game goes on: don't hold it up
       if (data && data.action !== "Ping") flushWeather(); // never let another action run on stale weather
       let snap = null, pass = data;
       if (isPower) {
         handledRes.delete(data); // stepping a replay back and forward hands us the same object again: it must animate again
         try { snap = snapshot(powerPid(data)); } catch (e) { dbg("snapshot failed", e); }
+        try { blockRival(data); } catch (e) { dbg("blockRival failed", e); }
+        try { holdMeteor(data); } catch (e) { dbg("holdMeteor failed", e); }
         try { pass = deferWeather(data); } catch (e) { dbg("deferWeather failed", e); pass = data; }
       }
       const args = Array.prototype.slice.call(arguments);
@@ -1045,6 +1518,7 @@
     const wrapped = function (powerRes) {
       let snap = null;
       try { if (powerRes) snap = snapshot(powerPid(powerRes)); } catch (e) { dbg("snapshot failed", e); }
+      try { if (powerRes && !handledRes.has(powerRes) && performance.now() > rival.until) blockRival(powerRes); } catch (e) { dbg("blockRival failed", e); }
       let ret, err = null;
       try { ret = orig.apply(this, arguments); } catch (e) { err = e; console.warn(LOG, "AWBW's own powerHandler threw:", e); }
       runPower(powerRes, snap, "actionHandlers.Power");
@@ -1081,6 +1555,12 @@
         visibility:hidden; background-repeat:repeat; image-rendering:pixelated; image-rendering:crisp-edges; }
       .pa-flash { position:absolute; left:0; top:0; right:0; bottom:0; z-index:202; pointer-events:none; background:#fff; opacity:0; }
 
+      .pa-banner { position:absolute; left:0; top:0; z-index:210; overflow:hidden; pointer-events:none; }
+      .pa-banner-full, .pa-banner canvas { pointer-events:auto; cursor:pointer; }
+      .pa-banner canvas { position:absolute; image-rendering:pixelated; }
+      .pa-banner-bar { position:absolute; background:#000; opacity:0; }
+      .event-screen.pa-event-held { visibility:hidden !important; }
+
       #pa-btn .pa-btn-icon { font:bold 15px/1 sans-serif; color:#333; user-select:none; }
       #pa-btn.pa-btn-float { position:fixed; right:8px; bottom:8px; z-index:10000; opacity:.55; }
       #pa-btn.pa-btn-float:hover { opacity:1; }
@@ -1103,7 +1583,7 @@
   let panel = null;
   function updatePanelStatus(msg) {
     if (!panel) return;
-    panel.querySelector(".pa-status").textContent = msg || `Assets: ${assets.status}; ${soundStatus()}`;
+    panel.querySelector(".pa-status").textContent = msg || `Assets: ${assets.status}; ${soundStatus()}` + (settings.banner !== "off" && bannerArt.status ? `; ${bannerArt.status}` : "");
   }
 
   function buildPanel() {
@@ -1117,7 +1597,27 @@
       <label><input type="checkbox" data-k="enabled"> Enabled</label>
       <label><input type="checkbox" data-k="flashes"> Screen flashes</label>
       <label><input type="checkbox" data-k="overlays"> CO overlays (Drake, Hawke, Olaf, Kindle)</label>
+      <label>Power banner (AW2 CO artwork)
+        <select data-k="banner">
+          <option value="off">Off</option>
+          <option value="box">Box (GBA screen at map scale)</option>
+          <option value="full">Full board</option>
+        </select></label>
+      <label class="pa-banner-when">Show the banner
+        <select data-k="bannerWhen">
+          <option value="always">Always</option>
+          <option value="notlive">Except in live games</option>
+          <option value="replays">In replays only</option>
+        </select></label>
+      <label class="pa-banner-set">CO portraits
+        <select data-k="portraits">
+          <option value="aw1">Advance Wars</option>
+          <option value="aw2">Advance Wars 2</option>
+          <option value="ds">Advance Wars: Dual Strike</option>
+        </select></label>
+      <label class="pa-banner-jp"><input type="checkbox" data-k="portraitsJp"> Japanese designs <span class="pa-jp-who"></span></label>
       <label class="pa-snd-mp"><input type="checkbox" data-k="sound"> Sounds (volume follows the music player)</label>
+      <label class="pa-snd-rival"><input type="checkbox" data-k="replacePlayerSound"> Replace the music player's own power sounds</label>
       <label class="pa-snd-own"><input type="checkbox" data-k="soundAlone"> Sounds</label>
       <label class="pa-snd-vol">Sound volume <input type="range" data-k="soundVolume" min="0" max="1" step="0.05"></label>
       <label><input type="checkbox" data-k="pulse"> Outline pulse while a power is active</label>
@@ -1135,7 +1635,7 @@
       <div class="pa-local">
         <div class="pa-row"><button data-a="import">Import files…</button><button data-a="clear">Clear imported</button></div>
         <input type="file" multiple accept=".png,.json,.ogg" style="display:none">
-        <div style="font-size:11px;color:#666">Pick files from bursts/, overlays/ and sfx/ (imports add up).</div>
+        <div style="font-size:11px;color:#666">Pick files from bursts/, overlays/, sfx/, banner/ and the banner/portraits/ folders (imports add up).</div>
       </div>
       <div class="pa-status"></div>
       <hr>
@@ -1147,9 +1647,14 @@
     const syncVisibility = () => {
       const mp = !!musicPlayer();
       panel.querySelector(".pa-snd-mp").style.display = mp ? "" : "none";
+      panel.querySelector(".pa-snd-rival").style.display = mp && settings.sound ? "" : "none";
       panel.querySelector(".pa-snd-own").style.display = mp ? "none" : "";
       panel.querySelector(".pa-snd-vol").style.display = !mp && settings.soundAlone ? "" : "none";
       panel.querySelector(".pa-debug").style.display = settings.debug ? "" : "none";
+      const jp = (PORTRAIT_SETS[settings.portraits] || PORTRAIT_SETS.aw2).jp;
+      panel.querySelector(".pa-banner-jp").style.display = settings.banner === "off" || !jp.length ? "none" : "";
+      panel.querySelector(".pa-jp-who").textContent = `(${jp.map((k) => k[0].toUpperCase() + k.slice(1)).join(", ")})`;
+      for (const c of [".pa-banner-when", ".pa-banner-set"]) panel.querySelector(c).style.display = settings.banner === "off" ? "none" : "";
       panel.querySelector(".pa-remote").style.display = settings.source === "remote" ? "" : "none";
       panel.querySelector(".pa-local").style.display = settings.source === "local" ? "" : "none";
     };
@@ -1161,6 +1666,8 @@
         saveSettings();
         syncVisibility();
         if (k === "source" || k === "remoteBaseUrl") reloadAssets();
+        if (k === "portraits" || k === "portraitsJp") { bannerArt.requested = false; loadBannerIfNeeded(); }
+        if (k === "banner" || k === "enabled") { if (!settings.enabled || settings.banner === "off") endBanner(true, "switched off"); loadBannerIfNeeded(); updatePanelStatus(); }
         if (k === "enabled" || k === "sound" || k === "soundAlone") { if (!settings.enabled || !soundMode().wanted) stopSounds(); updatePanelStatus(); }
         reconcilePulse();
       });
@@ -1170,10 +1677,10 @@
     const fileInput = panel.querySelector("input[type=file]");
     // Stored under the names the loaders look up: F1.png, drake_cop.png, scop_a.ogg, manifest.json
     const storeName = (f) => f.name.toLowerCase().replace(/^f(?=\d)/, "F");
-    const usable = (n) => n === "manifest.json" || /^F\d+\.png$/.test(n) || (n.endsWith(".png") && !!OVERLAYS[n.slice(0, -4)]) || (n.endsWith(".ogg") && SFX_NAMES.includes(n.slice(0, -4)));
+    const usable = (n) => n === "manifest.json" || /^F\d+\.png$/.test(n) || n === "font.png" || (n.endsWith(".png") && !!BANNER_SHARED[n.slice(0, -4)]) || isPortraitFile(n) || (n.endsWith(".png") && !!OVERLAYS[n.slice(0, -4)]) || (n.endsWith(".ogg") && SFX_NAMES.includes(n.slice(0, -4)));
     fileInput.addEventListener("change", async () => {
       const files = [...fileInput.files].filter((f) => usable(storeName(f)));
-      if (!files.length) { updatePanelStatus("No usable files. Expected F1.png … F11.png, the overlays (drake_cop.png, kindle_cop.png …), sounds (scop_a.ogg, rain.ogg …) and optionally manifest.json."); return; }
+      if (!files.length) { updatePanelStatus("No usable files. Expected F1.png … F11.png, the overlays (drake_cop.png, kindle_cop.png …), sounds (scop_a.ogg, rain.ogg …), banner art (lines.png, font.png, aw2_andy.png …) and optionally manifest.json."); return; }
       try {
         await idbTx("readwrite", (st) => { files.forEach((f) => st.put(f, storeName(f))); });
         updatePanelStatus(`Imported ${files.length} file(s)…`);
@@ -1270,14 +1777,27 @@
     play(pid, kind = "Y", co) {
       if (pid === undefined || pid === null) pid = P.currentTurn;
       const plan = api.plan(pid, kind, co);
+      if (plan) plan.test = true;
       if (!plan) { console.warn(LOG, "no animation for", co || ((P.playersInfo || {})[pid] || {}).co_name, kind); return null; }
-      assets.ready.then(() => play(plan, 8000));
+      loadBannerIfNeeded();
+      Promise.all([assets.ready, bannerArt.ready]).then(() => {
+        const start = () => play(plan, 8000);
+        // the Test buttons show the banner whenever it is on, whatever "Show the banner" says
+        if (settings.banner === "off" || !bannerArtOk(plan.kind) || !gamemapEl()) { start(); return; }
+        cancelAll();
+        playBanner({ pid: plan.pid, kind: plan.kind, co: plan.co, text: bannerText(plan.co, plan.kind), res: null, rest: start });
+      });
       return plan;
     },
     cancel: cancelAll,
     reloadAssets,
-    get ready() { return assets.ready; },
-    status: () => ({ pulsing: document.querySelectorAll("#gamemap .pa-pulse").length, hooked: !!(P.actionHandlers && P.actionHandlers.Power && P.actionHandlers.Power.__awbwPowerAnim), assets: assets.status, sound: soundStatus(), active: active.size }),
+    get ready() { return Promise.all([assets.ready, bannerArt.ready]); },
+    banner: { // for tools/test_page.html and checks
+      names: POWER_NAMES, draw: drawBanner, timeline: bannerTimeline, get playing() { return !!banner; },
+      art: (co) => ({ ...bannerArt.images, font: bannerArt.font, portrait: bannerArt.portraits[portraitKey(co)] }),
+      still: (co, kind, f) => playBanner({ pid: P.currentTurn, kind, co, text: bannerText(co, kind), res: null, rest: () => {}, still: f }),
+    },
+    status: () => ({ pulsing: document.querySelectorAll("#gamemap .pa-pulse").length, hooked: !!(P.actionHandlers && P.actionHandlers.Power && P.actionHandlers.Power.__awbwPowerAnim), assets: assets.status, sound: soundStatus(), banner: bannerArt.status, active: active.size }),
     openSettings: () => panel && panel.toggle(true),
     last: null,
     diag() {
@@ -1285,7 +1805,7 @@
       let aao = {};
       try { for (const id of Object.keys(pi)) aao[id] = P.areAnimationsOn ? P.areAnimationsOn(id) : "n/a"; } catch (e) { aao = String(e); }
       return JSON.stringify({
-        version: VERSION, settings, assets: assets.status, sound: soundStatus(), musicPlayer: musicPlayer(), audioContext: sfx.ctx && sfx.ctx.state, ua: navigator.userAgent,
+        version: VERSION, settings, assets: assets.status, sound: soundStatus(), banner: bannerArt.status, bannerPlaying: !!banner, liveGame: isLiveGame(), eventBoxOpen: P.eventBoxOpen, musicPlayer: musicPlayer(), playerSoundLengths: rival.lengths, howler: !!window.Howl, audioContext: sfx.ctx && sfx.ctx.state, ua: navigator.userAgent,
         hooked: !!(ah && ah.Power && ah.Power.__awbwPowerAnim), handleResponseHooked: !!(window.handleResponse && window.handleResponse.__awbwPowerAnim),
         powerSeenVia: hookInfo.powerSeenVia,
         handlersSameObject: ah === hookInfo.handlersObj, powerIsAwbwOriginal: !!ah && ah.Power === hookInfo.origPower,
@@ -1309,7 +1829,7 @@
   function start() {
     let tries = 0;
     const tick = () => {
-      if (install()) { installResponseHook(); installReplayHooks(); buildPanel(); reloadAssets(); setInterval(() => { try { reconcilePulse(); loadSoundsIfNeeded(); stopSoundsIfPaused(); } catch (e) { dbg(e); } }, 250); return; }
+      if (install()) { installResponseHook(); installReplayHooks(); buildPanel(); reloadAssets(); setInterval(() => { try { reconcilePulse(); loadBannerIfNeeded(); loadSoundsIfNeeded(); stopSoundsIfPaused(); if (replacingRival() && hookRival()) learnRival(); } catch (e) { dbg(e); } }, 250); return; }
       if (++tries < 120) setTimeout(tick, 250);
       else console.warn(LOG, "actionHandlers.Power not found; not a game page or AWBW changed");
     };

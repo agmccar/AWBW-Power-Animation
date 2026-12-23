@@ -14,6 +14,10 @@
     &notoolbar=1         remove the mock map toolbar (tests the floating-button fallback)
     &music=on|paused     pretend the Improved AWBW Music Player is running (leave out = not installed: our own sound settings apply)
     &beep=1              generated test beep for missing sounds
+    &map=24x18           board size in tiles (default 15x10, which is exactly one GBA screen)
+    &banner=box|full     power banner setting (default off)
+    &when=always|notlive|replays   when to show it;  &timer=5m + 2m/turn   the game's timer;  &title=Live League ...   its title
+    &f=250               with co, kind, banner: hold banner frame 250 (for screenshots)
 -->
 <style>
   body { font: 13px sans-serif; background: #333; color: #eee; margin: 10px; }
@@ -57,7 +61,8 @@
 <script>
 // ---- mock AWBW globals (const/let like the real file) ----
 const params = new URLSearchParams(location.search);
-let maxX = 15, maxY = 10, currentTurn = 1, gameAnims = true;
+let [maxX, maxY] = (params.get("map") || "15x10").split("x").map(Number);
+let currentTurn = 1, gameAnims = true;
 let playersInfo = {
   1: { players_id: 1, players_team: "1", users_username: "red", co_name: params.get("co") || "Andy", countries_code: "os" },
   2: { players_id: 2, players_team: "2", users_username: "blue", co_name: "Olaf", countries_code: "bm" },
@@ -107,10 +112,30 @@ addUnit(2, "Recon", 13, 7); document.querySelector(`[data-unit-id='${nextId - 1}
 
 function areAnimationsOn(pID = null) { return gameAnims; }
 
+// AWBW's event box, same logic and globals as game_v1797384531.js
+document.getElementById("gamemap-container").insertAdjacentHTML("beforeend", `<div class="event-screen" style="display:none;position:absolute;left:50%;top:40%;transform:translateX(-50%);z-index:300;color:#000">
+  <div class="event-screen-container" style="background:rgba(255,255,255,.9);border:1px solid #000;padding:16px;width:200px;text-align:center"></div></div>`);
+const eventScreen = document.querySelector(".event-screen"), eventQueue = [], eventLog = [];
+let eventScreenCloseTimer, eventScreenDisplayed = false;
+eventScreen.addEventListener("click", () => { window.clearTimeout(eventScreenCloseTimer); closeEventScreen(); });
+function showEventScreen(event) {
+  if (eventScreenDisplayed) { eventQueue.push(event); return; }
+  eventScreen.firstElementChild.textContent = event.text; eventLog.push(event.text);
+  eventScreenDisplayed = true; eventScreen.style.display = "block";
+  eventScreenCloseTimer = setTimeout(closeEventScreen, 5000);
+}
+function closeEventScreen() {
+  eventScreenDisplayed = false; eventScreen.style.display = "none";
+  if (eventQueue.length !== 0) { const next = eventQueue.shift(); setTimeout(() => showEventScreen(next), 25); }
+}
+const meteorLog = [], powerAnimations = { Sturm: (coords) => meteorLog.push({ t: performance.now(), coords }) };
+
 // minimal powerHandler: applies what matters for targeting
 function powerHandler(res) {
   const pid = res.playerId ?? res.playerID; // mock only: AWBW itself reads res.playerId
+  showEventScreen({ co: res.coName, text: `${playersInfo[pid].users_username} activated ${res.coName}'s ${res.powerName}!` });
   playersInfo[pid].players_co_power_on = res.coPower;
+  if (powerAnimations[res.coName] && res.unitReplace) powerAnimations[res.coName](res.missileCoords);
   if (res.weatherReplace) changeWeather(res.weatherReplace.weatherCode); // AWBW does this inside powerHandler
   ((res.unitReplace && res.unitReplace.units) || []).forEach((r) => {
     Object.assign(unitsInfo[r.units_id], r);
@@ -131,7 +156,7 @@ function handleResponse(data, queue, playNext = true) {   // like game.js: defer
 
 // realistic power responses
 function powerRes(co, kind) {
-  const res = { action: "Power", playerId: 1, coName: co, coPower: kind, powerName: co + " power" };
+  const res = { action: "Power", playerId: 1, coName: co, coPower: kind, powerName: ((window.awbwPowerAnim && awbwPowerAnim.banner.names[co]) || [co, co])[kind === "S" ? 1 : 0] };
   if (co === "Andy" || co === "Hawke") res.hpChange = { hpGain: { hp: kind === "S" ? 5 : 2 } };
   if (co === "Hawke" || co === "Drake" || (co === "Olaf" && kind === "S")) res.hpChange = { ...(res.hpChange || {}), hpLoss: { players: [2], hp: kind === "S" ? 2 : 1, units_fuel: 1 } };
   if (co === "Olaf" || (co === "Drake" && kind === "S")) res.weatherReplace = { weatherCode: co === "Olaf" ? "S" : "R" };
@@ -146,7 +171,7 @@ function powerRes(co, kind) {
 }
 // ---- mock replay mode (shaped like gameReplay.js: actionForward → handleResponse(next, queue, false)) ----
 let replayQueue = [];
-function actionForward() { const next = replayQueue.shift(); if (next) handleResponse(next, replayQueue, false); document.querySelector(".replay-next-action").textContent = replayQueue[0] ? replayQueue[0].action + " " + (replayQueue[0].coName || "") : "(end)"; }
+function actionForward() { closeEventScreen(); const next = replayQueue.shift(); if (next) handleResponse(next, replayQueue, false); document.querySelector(".replay-next-action").textContent = replayQueue[0] ? replayQueue[0].action + " " + (replayQueue[0].coName || "") : "(end)"; }
 function updateGameState(gs) { playersInfo[1].players_co_power_on = "N"; playersInfo[2].players_co_power_on = "N"; }
 function openMockReplay(actions) {
   replayQueue = actions.slice();
@@ -162,14 +187,31 @@ function replayPower(co, kind, pid) { const r = powerRes(co, kind); r.playerID =
 function trigger(co, kind) { playersInfo[1].co_name = co; handleResponse(powerRes(co, kind)); }
 
 const src = params.get("src") || "remote";
-window.awbwPowerAnimConfig = { source: src, remoteBaseUrl: new URL("../assets/", location.href).href, debug: true, showPanelButton: true, testBeep: params.has("beep") };
+// AWBW's game info menu row and title
+document.body.insertAdjacentHTML("beforeend", `<div style="display:none"><div class="game-header-header"></div><table><tr></tr></table></div>`);
+document.querySelector(".game-header-header").textContent = params.get("title") || "Mock game";
+if (params.has("timer")) { const tr = document.querySelector(".game-header-header + table tr"); tr.innerHTML = "<td class=small_text>Game Timer:</td><td class=small_text></td>"; tr.lastChild.textContent = params.get("timer"); }
+window.awbwPowerAnimConfig = { source: src, remoteBaseUrl: new URL("../assets/", location.href).href, banner: params.get("banner") || "off", bannerWhen: params.get("when") || "always", debug: true, showPanelButton: true, testBeep: params.has("beep") };
 if (params.has("music")) {
   const mp = document.createElement("iframe"); mp.id = "music-player-iframe"; mp.style.display = "none"; document.body.appendChild(mp);
   localStorage.setItem("musicPlayerSettings", JSON.stringify({ isPlaying: params.get("music") === "on", sfxVolume: 0.3 }));
 }
 
 const ctl = document.getElementById("controls");
-["Andy","Max","Sami","Nell","Hachi","Kanbei","Sonja","Sensei","Flak","Adder","Olaf","Grit","Colin","Eagle","Drake","Jess","Lash","Hawke","Sturm"]
+const row = document.createElement("div"); row.style.cssText = "flex-basis:100%;margin-bottom:6px"; ctl.appendChild(row);
+row.append("Banner: ");
+for (const mode of ["off", "box", "full"]) {
+  const b = document.createElement("button"); b.textContent = mode;
+  b.onclick = () => setSetting("banner", mode); row.appendChild(b);
+}
+// change a setting through the panel, as a user would
+function setSetting(k, v) { const el = document.querySelector(`#pa-panel [data-k=${k}]`); if (el.type === "checkbox") el.checked = v; else el.value = v; el.dispatchEvent(new Event("change")); }
+row.append(" Board: ");
+for (const m of ["15x10", "20x20", "30x20", "24x36", "10x10"]) {
+  const a = document.createElement("a"); a.textContent = m; a.style.cssText = "color:#9cf;margin-right:6px";
+  const q = new URLSearchParams({ banner: params.get("banner") || "full", map: m, scale: m === "15x10" || m === "10x10" ? 3 : m === "24x36" ? 1 : 1.5 }); a.href = "?" + q; row.appendChild(a);
+}
+["Andy","Max","Sami","Nell","Hachi","Kanbei","Sonja","Sensei","Flak","Adder","Olaf","Grit","Colin","Eagle","Drake","Jess","Lash","Hawke","Sturm","Jake","Von Bolt"]
   .forEach((co) => ["Y", "S"].forEach((k) => {
     const b = document.createElement("button"); b.textContent = co + " " + (k === "Y" ? "COP" : "SCOP");
     b.onclick = () => trigger(co, k); ctl.appendChild(b);
@@ -183,6 +225,7 @@ const ctl = document.getElementById("controls");
   if (!co) return;
   for (let i = 0; i < 100 && !(window.awbwPowerAnim && window.awbwPowerAnim.status().hooked); i++) await new Promise((r) => setTimeout(r, 20));
   await window.awbwPowerAnim.ready;
+  if (params.has("f")) { window.awbwPowerAnim.banner.still(co, kind || "Y", Number(params.get("f"))); document.title = "READY"; return; }
   trigger(co, kind || "Y");
   const t = params.get("t");
   if (t !== null) document.getAnimations().forEach((a) => { a.pause(); a.currentTime = Number(t); });

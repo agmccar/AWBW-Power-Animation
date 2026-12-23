@@ -56,7 +56,7 @@ click the **✦** button in the toolbar above the map (next to **Menu**), then p
 
 1. Download the art pack: https://github.com/agmccar/AWBW-Power-Animation-Sprites/archive/refs/heads/main.zip, and unzip it.
 2. Set **Art source** to **Imported files**.
-3. Click **Import files…** and select everything in `bursts/`, `overlays/` and `sfx/`. You can do this in several goes,
+3. Click **Import files…** and select everything in `bursts/`, `overlays/`, `sfx/`, `banner/` and each folder in `banner/portraits/`. You can do this in several goes,
    because imports add up.
 4. The files are stored in your browser (IndexedDB on the AWBW site), so this is a one-time step for each browser.
 
@@ -70,16 +70,38 @@ Any static host that sends CORS headers works, for example GitHub Pages or a raw
   bursts/F1.png … F11.png
   overlays/drake_cop.png  drake_scop.png  hawke_cop.png  hawke_scop.png  olaf_scop.png  kindle_cop.png
   sfx/scop_a.ogg  scop_b.ogg …   (optional)
+  banner/lines.png  fire.png  super.png  power.png  font.png   (optional, for the power banner)
+  banner/portraits/aw2/aw2_andy.png …   aw1/aw1_andy.png …   (optional, 128x160, one per CO)
+  banner/portraits/ds/ds_jake.png …     (optional, 144x160)
 ```
 
 If an image is missing or fails to load, the script uses the placeholder for just that effect. A missing sound is silent.
+
+## Power banner
+
+AW2's full-screen CO artwork sequence can play before the effects, in place of AWBW's "X activated Y's Z!" box. It covers part or
+all of the board for about 4 seconds (COP) or 8 seconds (SCOP), and is **on by default**, as a box. Change it or turn it off in the **✦** panel:
+- **Box:** one GBA screen (15×10 tiles) at the map's own zoom.
+- **Full board:** as large as fits the board, with black bars.
+- **Show the banner:** always, except in live games (default), or in replays only. A live game is one with a short clock (less than a day in total
+  and less than an hour per turn). Replays of live games still show it.
+
+Click the banner to skip it. If another action arrives while it plays, it ends early. It needs the art set up as above.
+
+**CO portraits** can come from AW1, AW2 (default) or Dual Strike. A CO that the chosen game lacks is shown from AW2, or else from
+Dual Strike. **Japanese designs** switches the COs that looked different in Japan: Nell, Olaf, Grit, Drake, Kanbei and Sonja in AW1;
+Olaf, Grit and Sonja in Dual Strike. The Dual Strike sheet was ripped by Amyd, the AW1 sheet by P-P.
+
+A Super CO Power's banner has AW2's sounds. A regular CO Power's banner is silent, as in AW2.
 
 ## Sound
 
 The sounds come from the same place as the art, so set that up first.
 
 - **With the [Improved AWBW Music Player](https://greasyfork.org/en/scripts/518170-improved-awbw-music-player):** sounds are on
-  by default. They follow the music player's play/pause switch and its sound effects volume.
+  by default. They follow the music player's play/pause switch and its sound effects volume. The music player's own power sounds (the
+  AW1 jingle when you use its AW1 soundtrack, and Colin's gold rush) are muted while ours play. Untick **Replace the music player's
+  own power sounds** in the **✦** panel to keep them.
 - **Without it:** sounds are off by default. Tick **Sounds** in the **✦** panel to turn them on and set the volume.
 
 ## Settings
@@ -88,6 +110,7 @@ The **✦** panel has these settings, which are saved in your browser:
 - on/off;
 - screen flashes;
 - CO overlays;
+- the power banner, and when to show it;
 - outline pulse;
 - sounds, and their volume if you don't use the music player;
 - whether to follow AWBW's animation setting;

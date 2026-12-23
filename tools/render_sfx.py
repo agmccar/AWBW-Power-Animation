@@ -29,6 +29,8 @@ SONGS = {
     "snow": 0x0845D430, "snow_start": 0x0845A3AC,        # snow_start: Olaf's COP only
     "rain": 0x0845CB20, "meteor": 0x0845D604,
     "missile_hit": 0x08484B4C,                           # missile silo impact: Rachel's and Von Bolt's SCOPs
+    # SCOP banner (AW2's COP banner has no sound). Black Hole COs have their own start sound.
+    "banner_start": 0x08484A58, "banner_start_bh": 0x08484BB8, "banner_letter": 0x084851F8, "banner_out": 0x08485218,
 }
 MIX_RATE, FRAME = 13379, 224     # samples per second / per video frame
 REVERB_FRAMES = 7                # length of the engine's ring buffer

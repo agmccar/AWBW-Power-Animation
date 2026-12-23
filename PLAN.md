@@ -3,7 +3,7 @@
 Userscript that plays the Advance Wars 2 (GBA) CO Power / Super CO Power unit
 "sparkle + flash" effect on AWBW's game page when a power is activated.
 
-Status: development notes, kept for reference. The script is released (v0.6.0); sections are in the order they were
+Status: development notes, kept for reference. The script is released (v0.7.0); sections are in the order they were
 written, so earlier parts can be out of date where a later section or `CO_POWERS.md` says otherwise.
 
 ---
@@ -267,9 +267,107 @@ Outstanding capture: **Eagle COP with air units on the map.**
 - Known gaps:
   Greasemonkey 4 (always sandboxed) can't reach the page's `const`s, so use Tampermonkey or Violentmonkey.
 
+## 3i. Banner effect: analysis and design (2026-12-22, planned for 0.7.0)
+**Banner effect** = AW2's full-screen sequence between the CO's dialogue line and the bursts: backdrop, CO artwork, and the
+power's name animating in and out. Optional. **On by default as a box** since 0.7.0 (first planned as off, because it hides the board).
+Status: built into the userscript as v0.7.0 (2026-12-23), silent; not yet tried on the live site.
+
+### What the captures show
+Checked on Andy's COP and SCOP; backdrops and portraits compared by eye across 12 powers (11 COs). Frame numbers are capture frames.
+- **COP** (`andy_cop`, about 264–498, 3.9 s): the red speed-line backdrop fades in over the map → the letters pop in one by one while the
+  portrait slides in from the right → hold → the portrait slides out to the left as the letters leave → the backdrop fades out to the map.
+- **SCOP** (`andy_scop`, about 390–870, 8 s): "SUPER POWER" wipe over the map (about 1.7 s; the map shows through its letters) → white flash
+  (peak near 478) → fire backdrop → the portrait fades in → streaks appear over the fire → the letters fly in, a blue bar joins them → hold → the letters
+  scatter and the bar splits → white flash (peak near 861) → map.
+- **The portrait and the name letters are sprites (OBJ).** `decode_capture.py render` extracts them with transparency (in COP
+  captures, filter out the map's building sprites).
+- **The backdrops are background layers**, and the captures have no BG VRAM, so they exist only in the screenshots. They look the same for
+  every CO: one for COPs, one for SCOPs (fire plus streaks). A CO's portrait looks the same in COP and SCOP.
+- All 37 AW2 powers are captured (18 COs × 2, plus Sturm's SCOP).
+
+### Implementation: options compared
+| | A. Clip per power | **B. Layered (chosen)** | C. Cart-accurate |
+|---|---|---|---|
+| What | GIF/WebP/WebM, flash to flash | shared backdrops + portrait + letters, moved by the script | B, with every register and tile effect reproduced |
+| Download | measured on Andy at 30 fps: COP 0.9–1.1 MB, SCOP 1.7–3.2 MB; roughly 50 MB for all 37 as WebP | estimated under 1 MB for all | similar to B |
+| Fades and wipe | the captured GBA map is baked in | AWBW's own map shows through | as B |
+| Dual Strike COs | a whole animation each | a portrait and a name each | as B |
+| Work | least | moderate | most, for little visible gain |
+
+B uses one COP template and one SCOP template, with the motion timing read from the captures. Letterboxing the full-board mode (below)
+means a clip would fit there too, so the choice of B rests on size, the see-through fades and wipe, and the Dual Strike COs.
+
+### Decisions (author, 2026-12-22)
+- **Implementation: layered** (option B).
+- **Display is a setting:** Off / Box (default) / Full board. Both modes replace AWBW's own event box.
+- **Box:** follows AWBW's zoom, so one banner pixel equals one unit pixel on the board. That is 240×160 px inside `#gamemap`
+  (15×10 tiles), which `applyScale` then scales for free.
+- **Full board:** the 3:2 GBA screen as large as fits the board's width and height, with **black letterboxing**. The whole
+  picture is scaled together; the portrait is not anchored to a board corner. The scale is usually fractional, which makes pixels
+  slightly uneven with `image-rendering: pixelated`: close enough for now, judge it later.
+- **Full-board black bars** fade in and out with the backdrop.
+- **Maps smaller than 15×10 tiles:** the box shrinks to fit the board.
+- **SCOP keeps the "SUPER POWER" wipe** (the full 8 s).
+- **No player name**, as on the cart.
+- **When it plays is a setting too:** always, or replays only.
+- **Sound:** silent for the MVP. The typing and other banner sounds are to be added once the MVP works.
+- **CO dialogue line:** skipped.
+
+### Integration notes
+- The bursts, overlays and flashes wait until the banner ends (today they start at once, under AWBW's box). The weather change must wait too.
+- Hide AWBW's box but leave its lifecycle running: `showEventScreen` queues further events (e.g. next turn) and
+  `closeEventScreen` releases them. Its `eventScreenCloseTimer` is 5 s, shorter than a SCOP banner, so that timer must be extended.
+- A click skips the banner (AWBW's box closes on click too). Stepping or jumping in a replay cancels it.
+- Reuse the asset sources (remote, IndexedDB import). If the banner art is missing, show AWBW's own box as usual.
+
+### Left for the author
+- Letters that never occur in AW2's power names (probably a capital K, for Knuckleduster): the author draws them.
+- Dual Strike CO portraits: the author sources them (done).
+- Until then, the banner uses placeholders for both.
+
+### Prototype (2026-12-23)
+- `tools/extract_banner.py` → `assets/banner/` (ROM-derived, not committed): speed lines, fire, the two wipe halves, portraits, letters.
+  About 32 KB for the shared art plus Andy. COPs and SCOPs use the same speed-line picture and the same letters. Portraits are stored mirrored.
+- The renderer (first `tools/banner_prototype.js`, now `drawBanner` in the userscript) draws any frame from its number on one 240×160 canvas,
+  which CSS scales. No art inside.
+  Compared with every screenshot of both captures: exact or within 0.6 % of pixels wherever the banner covers the screen. Larger differences
+  occur only where the map shows through (its units animate) and on the first frame of the SCOP's last fade.
+- **Timing depends only on the name's length n (spaces count)**, checked against all 37 captures. Frames from the banner's start:
+  - COP: letter k pops in at 64 + 4k (2× → 1× in 8 f); exit starts at max(290 − 12n, 74 + 4n), again 4 f per letter; fade-out 13 f after the last
+    letter starts to leave; 3.8–4.7 s in all for the captured names.
+  - SCOP: wipe 0–65, white by 96, fire from 102, portrait 142–190, streaks from 191, letter k at 206 + 8k (from the right, top, left, bottom in
+    turn); exit at max(last letter + 105, 383), bar 80 f before it; back on the map 71 f after it; 7.7–8.5 s in all.
+  - Letters are 15 px apart (8 px for i and l). COP names start at x = 8, SCOP names are centred.
+- The SCOP's fire has a heat haze: a per-row shift of up to 2 px that climbs 2 rows per frame.
+- **In the userscript:** `playBanner` / `endBanner`. Bursts, overlays, flashes, sounds, outline pulse, the weather change and Sturm's meteor
+  start when the banner ends. Another action ends it early (within its first second AWBW's box then shows after all); so does a click.
+  A replay step cancels it. AWBW's box is held open but hidden meanwhile, so queued events come after the banner.
+- **Portraits:** `assets/banner/portraits/<set>/<set>_<co>.png`, sets `aw1` (11 COs), `aw2` (19, `extract_banner.py`) and `ds` (all but Sturm).
+  Setting `portraits`, default `aw2`; fallback: chosen set → AW2 → Dual Strike → placeholder. The set is in the file name because imported
+  files lose their folder. `tools/split_portraits.py` cuts AW1 and DS out of `../aw1-cos.png` and `../ds-cos.png`. DS art is full-body
+  (144×320); the banner uses the top 160 rows, and the whole figures are in `assets/co_art/ds/`. Setting `portraitsJp`: the
+  `<co>_jp` files, for the COs that have one in the chosen set (AW2 has none).
+- **`font.png`** (441×65) is finished by hand: A–Z over a–z, 16×32 cells, 17 px apart across and 33 px down. `i` and `l` sit 4 px into their
+  cell and `t` 1 px, which the script subtracts (`FONT_INSET`). `extract_banner.py` never overwrites it.
+- Test page: banner buttons, plus `&map=20x20`, `&banner=box|full`, `&f=<frame>`.
+
+### Next steps
+1. ☑ `capture_power.lua` saves BG VRAM (`bgvram.bin`, and `bg_block` in `frames.tsv`). ☑ Recorded: `andy_cop_bg`, `andy_scop_bg`.
+2. ☑ Prototype Andy's COP and SCOP in both display modes on `tools/test_page.html`. ☑ Approved.
+3. ☑ The other portraits, the letters, the settings, replay handling and event-box integration. ☐ Test on the live site.
+4. ☑ Portraits for every CO (AW1, AW2, Dual Strike, Japanese designs).
+5. ☑ Banner sounds, SCOP only (the logs show no sound in AW2's COP banner): `banner_start` (`_bh` for Black Hole COs, Sturm and Von Bolt)
+   at frame 0, `banner_letter` at 218 + 8k as each letter lands (spaces too), `banner_out` 2 f before the exit; it rings on into the bursts.
+   Timed against `captures/sound/andy_scop_multi.mkv`.
+   "Show the banner": always / except in live games (default) / replays only. Live = the game info menu's "Game Timer" has a bank under a day and
+   under an hour per turn (`5m + 2m/turn`; async is e.g. `10d + 2d/turn`), else "Live League"/"Live Queue" in the title.
+6. ☑ The music player's own power sounds (AW1 jingle, Colin's gold rush) are blocked while ours play: `Howl.prototype.play` is wrapped, only
+   for 2.5 s after a power. They are recognised by their length, read (never written) from the player's IndexedDB `awbw_music_player`.
+   This replaces the earlier decision to accept the overlap.
+
 ## 3d. Capture tools (`tools/`)
-**`tools/capture_power.lua`** (mGBA 0.10.x). Records OAM, palettes, display/blend registers, OBJ VRAM (when it
-changes), a screenshot, and held keys every frame, plus WRAM/IWRAM at start and end.
+**`tools/capture_power.lua`** (mGBA 0.10.x). Records OAM, palettes, display/blend registers, OBJ and BG VRAM (when they
+change), a screenshot, and held keys every frame, plus WRAM/IWRAM at start and end.
 1. mGBA → load the unmodified AW2 ROM → **Tools → Scripting…** → File → Load script → `tools/capture_power.lua`.
 2. In the scripting window's input line: `cap("andy_cop", 1)` loads state slot 1 and starts recording.
 3. Play: activate the power, press A through the dialogue, and wait until the map is back to normal → `stop()`.

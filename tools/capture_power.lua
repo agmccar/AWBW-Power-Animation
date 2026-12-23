@@ -8,6 +8,7 @@
 --   palette  1 KiB   BG + OBJ palettes (shows palette-based flashes)
 --   io       0x60 B  display / blend / window registers (DISPCNT, BLDCNT, BLDALPHA, ...)
 --   OBJ VRAM 32 KiB  sprite tiles (0x06010000-0x06017FFF), stored only when it changes
+--   BG VRAM  64 KiB  background tiles and maps (0x06000000-0x0600FFFF), stored only when it changes
 --   screenshot       optional, the frame as displayed (ground truth)
 -- Plus full WRAM/IWRAM snapshots at the start and end, for later digging.
 --
@@ -28,11 +29,15 @@ CFG = CFG or {
 	maxFrames = 2400,     -- auto-stop after this many frames (~40 s)
 	screenshots = true,   -- save shots/NNNNN.png every frame
 	vram = true,          -- save OBJ VRAM when it changes
+	bgvram = true,        -- save BG VRAM when it changes
 	snapshotRam = true,   -- WRAM/IWRAM dumps at start and end
 }
+-- CFG survives re-loading the script, so one made by an older version lacks this option.
+if CFG.bgvram == nil then CFG.bgvram = true end
 
 local OAM_SIZE, PAL_SIZE, IO_SIZE = 0x400, 0x400, 0x60
 local OBJ_VRAM_OFF, OBJ_VRAM_SIZE = 0x10000, 0x8000
+local BG_VRAM_SIZE = 0x10000
 
 local function scriptDir()
 	-- Called directly (not through pcall): level 1 must be this file's own code.
@@ -104,6 +109,8 @@ local function writeMeta(r, finished)
 	f:write('  "game_code": ' .. jsonStr(code) .. ',\n')
 	f:write('  "frames": ' .. r.count .. ',\n')
 	f:write('  "vram_blocks": ' .. r.vramBlocks .. ',\n')
+	f:write('  "bgvram_blocks": ' .. r.bgBlocks .. ',\n')
+	f:write('  "bg_vram_size": ' .. BG_VRAM_SIZE .. ',\n')
 	f:write('  "finished": ' .. tostring(finished) .. ',\n')
 	f:write('  "screenshots": ' .. tostring(r.shots) .. ',\n')
 	f:write('  "fps": 59.7275,\n')
@@ -136,10 +143,10 @@ local function finish(reason)
 	local r = rec
 	rec = nil
 	snapshotRam(r, "end")
-	r.oam:close(); r.pal:close(); r.io:close(); r.vramf:close(); r.index:close()
+	r.oam:close(); r.pal:close(); r.io:close(); r.vramf:close(); r.bgf:close(); r.index:close()
 	writeMeta(r, true)
-	log(string.format("stopped (%s): %d frames, %d VRAM blocks -> %s",
-		reason, r.count, r.vramBlocks, r.dir))
+	log(string.format("stopped (%s): %d frames, %d OBJ + %d BG VRAM blocks -> %s",
+		reason, r.count, r.vramBlocks, r.bgBlocks, r.dir))
 end
 
 local function onFrame()
@@ -164,6 +171,15 @@ local function onFrame()
 		end
 	end
 
+	if CFG.bgvram then
+		local bg = readDomain("vram", 0, BG_VRAM_SIZE, 0x06000000)
+		if bg ~= r.lastBg then
+			r.bgf:write(bg)
+			r.lastBg = bg
+			r.bgBlocks = r.bgBlocks + 1
+		end
+	end
+
 	local shot = 0
 	if r.shots then
 		local path = string.format("%s/shots/%05d.png", r.dir, r.count)
@@ -176,8 +192,8 @@ local function onFrame()
 
 	local keys = 0
 	pcall(function() keys = emu:getKeys() end)
-	r.index:write(string.format("%d\t%d\t%d\t%d\t%d\n",
-		r.count, emu:currentFrame(), block, keys, shot))
+	r.index:write(string.format("%d\t%d\t%d\t%d\t%d\t%d\n",
+		r.count, emu:currentFrame(), block, keys, shot, r.bgBlocks - 1))
 
 	r.count = r.count + 1
 	if r.count % 300 == 0 then
@@ -225,15 +241,16 @@ function cap(name, slot)
 	end
 
 	local r = {
-		name = name, slot = slot, dir = dir, count = 0, vramBlocks = 0,
+		name = name, slot = slot, dir = dir, count = 0, vramBlocks = 0, bgBlocks = 0,
 		lastVram = nil, shots = CFG.screenshots,
 	}
 	r.oam = assert(io.open(dir .. "/oam.bin", "wb"))
 	r.pal = assert(io.open(dir .. "/pal.bin", "wb"))
 	r.io = assert(io.open(dir .. "/io.bin", "wb"))
 	r.vramf = assert(io.open(dir .. "/vram.bin", "wb"))
+	r.bgf = assert(io.open(dir .. "/bgvram.bin", "wb"))
 	r.index = assert(io.open(dir .. "/frames.tsv", "w"))
-	r.index:write("idx\temu_frame\tvram_block\tkeys\tshot\n")
+	r.index:write("idx\temu_frame\tvram_block\tkeys\tshot\tbg_block\n")
 	snapshotRam(r, "start")
 	writeMeta(r, false)
 	rec = r
@@ -251,8 +268,8 @@ function status()
 	else
 		log("idle. Output root: " .. tostring(outRoot()))
 	end
-	log(string.format("CFG: maxFrames=%d screenshots=%s vram=%s snapshotRam=%s",
-		CFG.maxFrames, tostring(CFG.screenshots), tostring(CFG.vram), tostring(CFG.snapshotRam)))
+	log(string.format("CFG: maxFrames=%d screenshots=%s vram=%s bgvram=%s snapshotRam=%s",
+		CFG.maxFrames, tostring(CFG.screenshots), tostring(CFG.vram), tostring(CFG.bgvram), tostring(CFG.snapshotRam)))
 end
 
 if _CAPTURE_FRAME_CB then callbacks:remove(_CAPTURE_FRAME_CB) end
