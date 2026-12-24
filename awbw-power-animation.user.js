@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AWBW Power Animation
 // @namespace    https://awbw.amarriner.com/
-// @version      0.7.1
+// @version      0.7.2
 // @description  Advance Wars 2-style CO Power / Super CO Power bursts on the units a power affects.
 // @author       Jargon
 // @license      MIT
@@ -14,7 +14,7 @@
 // ==/UserScript==
 
 /*
- * AWBW Power Animation v0.7.1, 2026-12-23
+ * AWBW Power Animation v0.7.2, 2026-12-23
  * by Jargon on AWBW. Please DM me on AWBW or make an issue on github for feedback/suggestions/bugs.
  * 
  * Full disclosure: this script was Claude-assisted. This section you're reading now was
@@ -72,6 +72,7 @@
     source: "placeholder",        // "placeholder" | "remote" | "local"
     remoteBaseUrl: "",            // folder containing bursts/F1.png … (and optionally manifest.json)
     flashes: true,                // white screen flashes (no-unit, weather, meteor, Von Bolt)
+    shake: true,                  // the board shakes as Rachel's and Von Bolt's missiles hit (never with "reduce motion" on)
     overlays: true,               // scrolling CO overlay (Drake water, Hawke lightning, Olaf SCOP snow)
     respectAnimationSetting: true,// skip when AWBW's own animation setting says no animations
     cancelOnNewPower: true,       // a new power cancels effects still playing (replay skipping)
@@ -96,7 +97,7 @@
   // Optional page-side override (used by tools/test_page.html): window.awbwPowerAnimConfig = {...}
   try { if (window.awbwPowerAnimConfig) for (const k of Object.keys(CONFIG)) if (k in window.awbwPowerAnimConfig) CONFIG[k] = window.awbwPowerAnimConfig[k]; } catch (e) { /* */ }
 
-  const VERSION = "0.7.1";
+  const VERSION = "0.7.2";
   const LOG = "[awbw-power-anim]";
   const STORE_KEY = "awbwPowerAnim.settings.v1";
   const FRAME_MS = 1000 / 59.7275; // one GBA frame
@@ -136,6 +137,19 @@
   };
   // Von Bolt: frame of the impact flash peak (pulse starts a little after it).
   const VONBOLT_IMPACT_F = 6 + 8 + 6 + 22 + 1;
+  // Rachel's and Von Bolt's missiles: AW2's missile silo (tools/build_missile.py). Both hit a 2-tile radius on AWBW, like the silo.
+  // The missile falls straight down with its nose ending on the target tile's centre; then a ring, then the blast.
+  const STRIKE_SHEETS = {
+    missile: { frame_w: 16, frame_h: 32, frames: 2 },              // the flame's two pictures, 2 f each
+    missile_blast: { frame_w: 96, frame_h: 96, frames: 55 },       // tile centre = frame centre
+  };
+  const FALL_PX = 8, FALL_MAX_F = 20, FALL_HOLD_F = 2;             // px per frame; from at most 10 tiles up
+  const BLAST_AT_F = 12;                                           // the ring comes first: the blast starts this far into the sheet
+  const STRIKE_LEAD_F = 60, STRIKE_STAGGER_F = 40;                 // power → first blast; blast → next blast
+  const STRIKE_BOOM_F = 13;                                        // blast start → fully grown: sound's boom, shake and HP loss
+  const STRIKE_RADIUS = 2;
+  // Shake (AW2's silo has none; AWBW's own, for Sturm's meteor, moves up to 10 px for 1.6 s): px, 2 f each, dying down.
+  const SHAKE = [[3, 3], [-3, -4], [-4, 1], [4, 3], [2, -3], [-3, 3], [-2, -2], [2, 1], [-1, 2], [1, -1], [-1, 0]];
   // Outline pulse (AW2: colour 15 of the powered player's unit palette, every power, all their units).
   // Triangle wave on the GBA 0–31 scale, 4 f per step, 8 f hold at each end: 64 f ≈ 1.07 s per cycle.
   // Free-running global clock in AW2, so every unit is in phase.
@@ -173,7 +187,8 @@
   //            damaged (hpLoss players, or enemy units whose HP dropped in unitReplace: Kindle)
   //            own+damaged (Hawke) | spawned (unitAdd)
   //            refreshed (Eagle SCOP: units_moved reset) | none (no-unit flash) | meteor (Sturm)
-  //            vonbolt (Von Bolt: three flashes, no bursts)
+  //            missiles (Rachel) | vonbolt (Von Bolt: three flashes and a missile): no bursts; missiles land where the
+  //            response's missileCoords say, except on tiles the viewer has in fog. Without any, just the flashes.
   //   extra "weather": weather flash after the bursts (when the response has no weatherReplace
   //   info, e.g. debug play).
   // Dual Strike COs (not in AW2) follow CO_POWERS.md "DUAL STRIKE CO FINDINGS".
@@ -207,7 +222,7 @@
     Jugger: ALL_F2,
     Kindle: { Y: ["F10", "damaged", null, "kindle_cop"], S: ["F1", "own"] },
     Koal: ALL_F2,
-    Rachel: { Y: ["F7", "own"], S: [null, "none"] },
+    Rachel: { Y: ["F7", "own"], S: [null, "missiles"] },
     Sasha: NONE,
     "Von Bolt": { S: [null, "vonbolt"] }, // no COP
   };
@@ -237,6 +252,8 @@
     get maxX() { try { return typeof maxX !== "undefined" ? maxX : window.maxX; } catch (e) { return undefined; } },
     get gameAnims() { try { return typeof gameAnims !== "undefined" ? gameAnims : window.gameAnims; } catch (e) { return "TDZ"; } },
     get replayAnims() { try { return typeof replayAnims !== "undefined" ? replayAnims : window.replayAnims; } catch (e) { return "TDZ"; } },
+    get gameFog() { try { return typeof gameFog !== "undefined" ? gameFog : window.gameFog; } catch (e) { return undefined; } },
+    get fogInfo() { try { return typeof fogInfo !== "undefined" ? fogInfo : window.fogInfo; } catch (e) { return undefined; } },
     get freezeGame() { try { return typeof freezeGame !== "undefined" ? freezeGame : window.freezeGame; } catch (e) { return "TDZ"; } },
     // AWBW's event box ("X activated Y's Z!"): its queue, timer and per-CO map animations (Sturm's meteor)
     get eventQueue() { try { return typeof eventQueue !== "undefined" ? eventQueue : undefined; } catch (e) { return undefined; } },
@@ -368,7 +385,7 @@
         const r = await fetch(base + "manifest.json", { cache: "no-cache" });
         if (r.ok) mergeManifest(await r.json());
       } catch (e) { dbg("no remote manifest (optional)", e); }
-      for (const k of Object.keys(FAMILIES)) candidates[k] = base + "bursts/" + k + ".png";
+      for (const k of [...Object.keys(FAMILIES), ...Object.keys(STRIKE_SHEETS)]) candidates[k] = base + "bursts/" + k + ".png";
       for (const k of Object.keys(OVERLAYS)) candidates[k] = base + "overlays/" + k + ".png";
     } else if (settings.source === "local") {
       try {
@@ -376,13 +393,13 @@
         if (all["manifest.json"]) {
           try { mergeManifest(JSON.parse(await all["manifest.json"].text())); } catch (e) { console.warn(LOG, "bad manifest.json", e); }
         }
-        for (const k of [...Object.keys(FAMILIES), ...Object.keys(OVERLAYS)]) {
+        for (const k of [...Object.keys(FAMILIES), ...Object.keys(STRIKE_SHEETS), ...Object.keys(OVERLAYS)]) {
           const blob = all[k + ".png"];
           if (blob) { const u = URL.createObjectURL(blob); assets.blobUrls.push(u); candidates[k] = u; }
         }
       } catch (e) { console.warn(LOG, "IndexedDB unavailable", e); }
     }
-    const geom = (k) => FAMILIES[k] || { frame_w: OVERLAY_SIZE, frames: 1, frame_h: OVERLAY_SIZE };
+    const geom = (k) => FAMILIES[k] || STRIKE_SHEETS[k] || { frame_w: OVERLAY_SIZE, frames: 1, frame_h: OVERLAY_SIZE };
     const checks = await Promise.all(Object.entries(candidates).map(async ([k, u]) => [k, u, await checkImage(u, geom(k))]));
     const bad = [];
     for (const [k, u, ok] of checks) { if (ok) assets.urls[k] = u; else bad.push(k); }
@@ -541,10 +558,11 @@
     const heard = single ? plan.bursts.filter((b, i) => (i + 1) % single[1] === 0 || plan.bursts.length === 1) : [];
     const list = single ? heard.map((b, i) => ({ name: single[0], at: b.at, until: heard[i + 1] && heard[i + 1].at }))
       : !set ? [] : plan.bursts.map((b, i) => ({ name: set + (i % 2 ? "_b" : "_a"), at: b.at, until: plan.bursts[i + 2] && plan.bursts[i + 2].at }));
+    for (const k of plan.strikes) list.push({ name: "missile_hit", at: k.at + STRIKE_BOOM_F * FRAME_MS - MISSILE_BOOM_MS });
     if (settings.flashes) for (const f of plan.flashes) {
       if (f.name === "no_unit") {
         const peak = f.at + NO_UNIT_PEAK_F * FRAME_MS;
-        // Dual Strike stand-ins: Rachel's missiles get the missile silo's impact, Sasha gets Olaf's snow
+        // Dual Strike stand-ins: Rachel (no missile in view) gets the missile silo's impact, Sasha gets Olaf's snow
         if (plan.co === "Rachel") list.push({ name: "missile_hit", at: peak - MISSILE_BOOM_MS });
         else if (plan.co === "Sasha") list.push({ name: "snow", at: peak });
         // the music player adds its own gold rush sound to Colin's COP: unless we blocked it, don't play two
@@ -554,7 +572,7 @@
         list.push({ name: plan.co === "Olaf" ? "snow" : "rain", at: f.at + WEATHER_PEAK_F * FRAME_MS });
       } else if (f.name === "meteor") { // one sound for the launch and the rumble: from the start of the fall
         list.push({ name: "meteor", at: Math.max(0, f.at - settings.meteorFlashDelayMs) });
-      } else if (f.name === "vonbolt") { // the missile silo's impact, on the last flash
+      } else if (f.name === "vonbolt" && !plan.strikes.length) { // no missile in view: its impact still sounds, on the last flash
         list.push({ name: "missile_hit", at: f.at + VONBOLT_IMPACT_F * FRAME_MS - MISSILE_BOOM_MS });
       }
     }
@@ -766,6 +784,15 @@
     return { x, y };
   }
 
+  // Where missiles land: the server's missileCoords (Von Bolt's are strings). In fog, only on tiles the viewer can see: AWBW
+  // doesn't show the others, and they would give away hidden units. Test buttons (no response) aim at enemy units.
+  function strikeTiles(pid, res, count) {
+    const coords = res ? res.missileCoords : enemyPlayers(pid).flatMap((p) => unitsOf(p)).filter((u) => isVisible(unitSpan(u.units_id))).slice(0, count).map((u) => tileOf(u, unitSpan(u.units_id)));
+    const fog = P.gameFog === "Y" && P.fogInfo;
+    return (Array.isArray(coords) ? coords : []).filter((c) => c && c.x != null && c.y != null).map((c) => ({ x: Number(c.x), y: Number(c.y) }))
+      .filter((c) => c.x >= 0 && c.y >= 0 && c.x < P.maxX && c.y < P.maxY && !(fog && !(fog[c.x] && fog[c.x][c.y] > 0)));
+  }
+
   // ---------------------------------------------------------------------------
   // Plan: what plays, where, when
   // ---------------------------------------------------------------------------
@@ -774,16 +801,30 @@
     if (!rule) { dbg(`no rule for CO "${co}" ${kind}: nothing plays`); return null; }
     const [family, spec, extra, overlay] = rule;
     const t0 = settings.startDelayMs;
-    const plan = { pid, kind, co, family, bursts: [], flashes: [], pulseAt: t0 };
+    const plan = { pid, kind, co, family, bursts: [], flashes: [], strikes: [], pulseAt: t0 };
 
     if (spec === "meteor") {
       plan.flashes.push({ name: "meteor", at: t0 + settings.meteorFlashDelayMs });
       plan.pulseAt = t0 + settings.meteorFlashDelayMs + PULSE_INTO_FLASH_F * FRAME_MS;
       return plan;
     }
+    if (spec === "missiles") {
+      const first = t0 + STRIKE_LEAD_F * FRAME_MS;
+      plan.strikes = strikeTiles(pid, res, 3).map((c, i) => ({ ...c, from: t0, at: first + i * STRIKE_STAGGER_F * FRAME_MS }));
+      if (plan.strikes.length) plan.pulseAt = plan.strikes[plan.strikes.length - 1].at + (STRIKE_BOOM_F + PULSE_INTO_FLASH_F) * FRAME_MS;
+      else {
+        plan.flashes.push({ name: "no_unit", at: t0 });
+        plan.pulseAt = t0 + PULSE_INTO_FLASH_F * FRAME_MS;
+      }
+      return plan;
+    }
     if (spec === "vonbolt") {
-      plan.flashes.push({ name: "vonbolt", at: t0 });
-      plan.pulseAt = t0 + (VONBOLT_IMPACT_F + PULSE_INTO_FLASH_F) * FRAME_MS;
+      // the last flash peaks as the blast is fully grown, so the flashes wait for the missile's fall
+      const at = t0 + (STRIKE_LEAD_F + STRIKE_BOOM_F) * FRAME_MS, flashAt = at - VONBOLT_IMPACT_F * FRAME_MS;
+      plan.strikes = strikeTiles(pid, res, 1).map((c) => ({ ...c, from: t0, at: t0 + STRIKE_LEAD_F * FRAME_MS }));
+      const t = plan.strikes.length ? flashAt : t0;
+      plan.flashes.push({ name: "vonbolt", at: t });
+      plan.pulseAt = t + (VONBOLT_IMPACT_F + PULSE_INTO_FLASH_F) * FRAME_MS;
       return plan;
     }
 
@@ -848,7 +889,7 @@
   function track(el, anims, totalMs) {
     const rec = { el, anims };
     active.add(rec);
-    const done = () => { if (!active.has(rec)) return; active.delete(rec); el.remove(); };
+    const done = () => { if (!active.has(rec)) return; active.delete(rec); if (el) el.remove(); };
     Promise.all(anims.map((a) => a.finished)).then(done, done);
     setTimeout(done, totalMs + 2000); // in case finish never fires
   }
@@ -856,8 +897,9 @@
   function cancelAll() {
     endBanner(false, "cancelled");
     flushWeather();
+    releaseDamage();
     if (!bannerFinishing) stopSounds();                  // the banner's last sound rings on into the bursts, as in AW2
-    for (const rec of [...active]) { rec.anims.forEach((a) => { try { a.cancel(); } catch (e) { /* */ } }); rec.el.remove(); active.delete(rec); }
+    for (const rec of [...active]) { rec.anims.forEach((a) => { try { a.cancel(); } catch (e) { /* */ } }); if (rec.el) rec.el.remove(); active.delete(rec); }
   }
 
   function playBurst(map, b, family, kind) {
@@ -895,6 +937,103 @@
       ], timing));
     }
     track(el, anims, b.at + dur);
+  }
+
+  // One missile: AWBW's crosshair on the target, the missile, ring and blast, and the shake.
+  function playStrike(map, k) {
+    const cx = k.x * 16 + 8, cy = k.y * 16 + 8, ringAt = k.at - BLAST_AT_F * FRAME_MS;
+    const add = (parent, cls, style) => { const el = document.createElement("div"); el.className = cls; Object.assign(el.style, style); parent.appendChild(el); return el; };
+    const show = [{ visibility: "visible" }, { visibility: "visible" }];
+
+    const icon = document.querySelector(".target-icon");
+    if (icon && icon.src) {
+      const el = document.createElement("img");
+      el.className = "pa-target"; el.src = icon.src;
+      Object.assign(el.style, { left: k.x * 16 - 5 + "px", top: k.y * 16 - 7 + "px" }); // AWBW's own offset for it
+      map.appendChild(el);
+      track(el, [el.animate(show, { duration: ringAt - k.from, delay: k.from })], ringAt);
+    }
+
+    // It comes in from the top of the board at the earliest; the board-sized box cuts off what is above it.
+    const n = Math.max(1, Math.min(FALL_MAX_F, Math.ceil(cy / FALL_PX))), fallMs = (n + FALL_HOLD_F) * FRAME_MS;
+    const sky = add(map, "pa-sky", { width: P.maxX * 16 + "px", height: P.maxY * 16 + "px" });
+    const m = add(sky, "pa-missile" + (assets.urls.missile ? "" : " pa-missile-ph"), { left: cx - 8 + "px", top: cy - 32 + "px" });
+    const timing = { duration: fallMs, delay: ringAt - fallMs };
+    const anims = [m.animate([
+      { visibility: "visible", transform: `translateY(${-n * FALL_PX}px)`, easing: `steps(${n}, end)` },
+      { visibility: "visible", transform: "translateY(0px)", offset: n / (n + FALL_HOLD_F) }, { visibility: "visible", transform: "translateY(0px)" }], timing)];
+    if (assets.urls.missile) {
+      m.style.backgroundImage = `url("${assets.urls.missile}")`;
+      anims.push(m.animate([{ backgroundPosition: "0px 0px" }, { backgroundPosition: "-32px 0px" }],
+        { duration: 4 * FRAME_MS, delay: timing.delay, iterations: fallMs / (4 * FRAME_MS), easing: "steps(2, end)" }));
+    }
+    track(sky, anims, ringAt);
+
+    const f = STRIKE_SHEETS.missile_blast, dur = f.frames * FRAME_MS;
+    if (assets.urls.missile_blast) {
+      const el = add(map, "pa-burst", { left: cx - f.frame_w / 2 + "px", top: cy - f.frame_h / 2 + "px", width: f.frame_w + "px", height: f.frame_h + "px", backgroundImage: `url("${assets.urls.missile_blast}")` });
+      track(el, [el.animate([{ visibility: "visible", backgroundPosition: "0px 0px" }, { visibility: "visible", backgroundPosition: `${-f.frame_w * f.frames}px 0px` }],
+        { duration: dur, delay: ringAt, easing: `steps(${f.frames}, end)` })], ringAt + dur);
+    } else {
+      const el = add(map, "pa-blast-ph", { left: cx - 40 + "px", top: cy - 40 + "px" }), blastMs = dur - BLAST_AT_F * FRAME_MS;
+      track(el, [el.animate([{ visibility: "visible", transform: "scale(0.1)", opacity: 1 }, { visibility: "visible", transform: "scale(1)", opacity: 1, offset: 0.35 },
+        { visibility: "visible", transform: "scale(1.05)", opacity: 0 }], { duration: blastMs, delay: k.at })], k.at + blastMs);
+    }
+
+    const board = document.getElementById("gamemap-container");
+    if (settings.shake && board && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const at = k.at + STRIKE_BOOM_F * FRAME_MS, ms = SHAKE.length * 2 * FRAME_MS;
+      const steps = [...SHAKE, [0, 0]].map(([x, y]) => ({ transform: `translate(${x}px, ${y}px)`, easing: "steps(1, end)" }));
+      track(null, [board.animate(steps, { duration: ms, delay: at })], at + ms);
+    }
+  }
+
+  // AWBW applies damage and healing as the power arrives. Only the look of it is held back, until the unit's burst starts (as in
+  // AW2) or the missile's blast: the HP number, Drake's low fuel icon, Von Bolt's greyed sprite and stun icon. The game's own data
+  // is never touched. Anything else that happens (another action, a replay step, a cancel) shows it at once.
+  let heldDamage = null; // { units: Map(id → { span, x, y, fields: [{ el, prop, held, real }] }), timers }
+  const hpLook = (span) => { const hp = span.querySelector(".unit-ricon"), sp = span.querySelector(".sprite"); return { hp, sp, lowFuel: !!span.querySelector(".unit-ricon-anifuel"), src: hp && hp.src, display: hp && hp.style.display, spSrc: sp && sp.src }; };
+  function lookBefore(res) { // just before AWBW handles the power
+    const looks = new Map();
+    const { hpLoss, hpGain } = res.hpChange || {};
+    const ids = replacedUnits(res).filter((r) => r.units_hit_points != null || r.units_moved === -1).map((r) => r.units_id);
+    for (const p of [...((hpLoss && hpLoss.players) || []), ...(hpGain ? [powerPid(res)] : [])]) ids.push(...unitsOf(p).map((u) => u.units_id));
+    for (const id of ids) { const span = unitSpan(id); if (span) looks.set(String(id), hpLook(span)); }
+    return looks;
+  }
+  function holdDamage(plan, looks) {
+    releaseDamage();
+    if (!(plan.strikes.length || plan.bursts.length) || !looks || !looks.size) return;
+    const held = heldDamage = { units: new Map(), timers: [] };
+    for (const [id, was] of looks) {
+      const span = unitSpan(id), u = (P.unitsInfo || {})[id];
+      if (!span || !u) continue;
+      const fields = [], hold = (o, prop, value) => { if (o && o[prop] !== value) { const real = o[prop]; o[prop] = value; fields.push({ o, prop, real, held: o[prop] }); } };
+      if (was.hp && was.hp.isConnected) { if (was.src) hold(was.hp, "src", was.src); hold(was.hp.style, "display", was.display); }
+      if (plan.strikes.length && was.sp && was.sp.isConnected && was.spSrc) hold(was.sp, "src", was.spSrc);
+      const stun = span.querySelector(".stun-icon");
+      if (stun) hold(stun.style, "visibility", "hidden");
+      const fuel = !was.lowFuel && span.querySelector(".unit-ricon-anifuel");
+      if (fuel) hold(fuel.style, "visibility", "hidden");
+      if (fields.length) held.units.set(id, { ...tileOf(u, span), fields });
+    }
+  }
+  function releaseDamage(id) { // one unit, or everything
+    if (!heldDamage) return;
+    for (const [k, u] of [...heldDamage.units]) {
+      if (id !== undefined && k !== id) continue;
+      for (const f of u.fields) if (f.o[f.prop] === f.held) f.o[f.prop] = f.real; // unless AWBW changed it meanwhile
+      heldDamage.units.delete(k);
+    }
+    if (!heldDamage.units.size) { heldDamage.timers.forEach(clearTimeout); heldDamage = null; }
+  }
+  function scheduleDamage({ bursts, strikes }) { // each unit as its burst starts, or as the last missile that reaches it hits
+    if (!heldDamage) return;
+    for (const [id, u] of heldDamage.units) {
+      const b = bursts.find((x) => String(x.id) === id) || bursts[bursts.length - 1];
+      const k = strikes.filter((s) => Math.abs(s.x - u.x) + Math.abs(s.y - u.y) <= STRIKE_RADIUS).pop() || strikes[strikes.length - 1];
+      heldDamage.timers.push(setTimeout(() => releaseDamage(id), k ? k.at + STRIKE_BOOM_F * FRAME_MS : b.at));
+    }
   }
 
   function playOverlay(map, o) {
@@ -951,6 +1090,7 @@
     ensureStyle();
     dbg("play", plan);
     for (const b of plan.bursts) playBurst(map, b, plan.family, plan.kind);
+    for (const k of plan.strikes) playStrike(map, k);
     if (settings.flashes) for (const f of plan.flashes) playFlash(map, f.name, f.at);
     if (settings.overlays && plan.overlay) playOverlay(map, plan.overlay);
     playSounds(planSounds(plan)).catch((e) => console.warn(LOG, "sound failed", e));
@@ -1342,14 +1482,18 @@
     if (why) { dbg("skip: " + why); return; }
     const plan = buildPlan(pid, kind, res.coName, res, snap);
     api.last = { res, plan };
-    if (plan) dbg(`play: ${plan.bursts.length} bursts (${plan.family || "none"}), flashes [${plan.flashes.map((f) => f.name)}], pulse in ${Math.round(plan.pulseAt)} ms, art ${assets.urls[plan.family] ? "sheet" : "placeholder"}`);
+    if (plan) dbg(`play: ${plan.bursts.length} bursts (${plan.family || "none"}), ${plan.strikes.length} missiles, flashes [${plan.flashes.map((f) => f.name)}], pulse in ${Math.round(plan.pulseAt)} ms, art ${assets.urls[plan.family] ? "sheet" : "placeholder"}`);
     if (!plan) return;
     const d = deferredWeather.get(res), meteor = heldMeteor;
     heldMeteor = null;
     const start = () => {
       if (pendingWeather && pendingWeather.banner) pendingWeather = null;
       if (meteor && meteor.run) meteor.run();
+      const damage = heldDamage; // play() starts by cancelling whatever is running: not this
+      heldDamage = null;
       play(plan);
+      heldDamage = damage;
+      scheduleDamage(plan);
       // AW2 changes the weather at the peak of the weather flash; AWBW's own change was held back (see deferWeather)
       if (d) {
         const wf = settings.flashes && plan.flashes.find((f) => f.name === "weather");
@@ -1357,8 +1501,9 @@
       }
     };
     if (d) d.scheduled = true;
-    if (!bannerWanted(kind)) { start(); return; }
+    if (!bannerWanted(kind)) { holdDamage(plan, snap && snap.looks); start(); return; }
     if (settings.cancelOnNewPower) cancelAll();
+    holdDamage(plan, snap && snap.looks);
     if (d) pendingWeather = { code: d.code, banner: true }; // applied at once if the banner is cancelled
     playBanner({ pid, kind, co: res.coName, text: bannerText(res.coName, kind, res.powerName), res, rest: start });
   }
@@ -1429,7 +1574,7 @@
     return !!rc && getComputedStyle(rc).display !== "none";
   }
   function stopForReplayStep(why) {
-    if (!active.size && !sfx.playing.size && !banner) { flushWeather(); return; }
+    if (!active.size && !sfx.playing.size && !banner) { flushWeather(); releaseDamage(); return; }
     dbg("replay step: cancel", why);
     cancelAll();
     // the user moved on: an active power's outline pulse shows straight away
@@ -1466,11 +1611,11 @@
         dbg(`action ${data.action}` + (isPower ? ` (playNext ${playNext}) → actionHandlers.Power wrapped: ${!!(h && h.__awbwPowerAnim)}` : ""));
       }
       if (data && data.action !== "Ping") endBanner(true, "action"); // the game goes on: don't hold it up
-      if (data && data.action !== "Ping") flushWeather(); // never let another action run on stale weather
+      if (data && data.action !== "Ping") { flushWeather(); releaseDamage(); } // never let another action run on stale weather or looks
       let snap = null, pass = data;
       if (isPower) {
         handledRes.delete(data); // stepping a replay back and forward hands us the same object again: it must animate again
-        try { snap = snapshot(powerPid(data)); } catch (e) { dbg("snapshot failed", e); }
+        try { snap = snapshot(powerPid(data)); snap.looks = lookBefore(data); } catch (e) { dbg("snapshot failed", e); }
         try { blockRival(data); } catch (e) { dbg("blockRival failed", e); }
         try { holdMeteor(data); } catch (e) { dbg("holdMeteor failed", e); }
         try { pass = deferWeather(data); } catch (e) { dbg("deferWeather failed", e); pass = data; }
@@ -1520,7 +1665,7 @@
     const orig = ah.Power;
     const wrapped = function (powerRes) {
       let snap = null;
-      try { if (powerRes) snap = snapshot(powerPid(powerRes)); } catch (e) { dbg("snapshot failed", e); }
+      try { if (powerRes) { snap = snapshot(powerPid(powerRes)); snap.looks = lookBefore(powerRes); } } catch (e) { dbg("snapshot failed", e); }
       try { if (powerRes && !handledRes.has(powerRes) && performance.now() > rival.until) blockRival(powerRes); } catch (e) { dbg("blockRival failed", e); }
       let ret, err = null;
       try { ret = orig.apply(this, arguments); } catch (e) { err = e; console.warn(LOG, "AWBW's own powerHandler threw:", e); }
@@ -1554,6 +1699,12 @@
       .pa-ph-s .pa-ring { border-color:#ffd36a; box-shadow:0 0 4px 2px rgba(255,150,40,.85), inset 0 0 2px rgba(255,200,80,.9); }
       .pa-ph-s .pa-star { background:#ffe9a0; }
       #gamemap .game-unit.pa-pulse > .sprite { filter: url(#pa-pulse-filter); }
+      .pa-sky { position:absolute; left:0; top:0; z-index:121; overflow:hidden; pointer-events:none; }
+      .pa-missile { position:absolute; width:16px; height:32px; visibility:hidden; background-repeat:no-repeat; image-rendering:pixelated; image-rendering:crisp-edges; }
+      .pa-missile-ph { background:linear-gradient(transparent, #ffd36a 45%, #fff 55%, #c33 56%); clip-path:polygon(35% 0, 65% 0, 65% 85%, 50% 100%, 35% 85%); }
+      .pa-target { position:absolute; z-index:119; visibility:hidden; pointer-events:none; }
+      .pa-blast-ph { position:absolute; z-index:120; width:80px; height:80px; visibility:hidden; pointer-events:none; clip-path:polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+        background:radial-gradient(circle, #fff 15%, #ffe066 35%, #ff8a30 60%, rgba(150,140,130,.8) 72%); }
       .pa-overlay { position:absolute; left:0; top:0; right:0; bottom:0; z-index:115; pointer-events:none; opacity:0;
         visibility:hidden; background-repeat:repeat; image-rendering:pixelated; image-rendering:crisp-edges; }
       .pa-flash { position:absolute; left:0; top:0; right:0; bottom:0; z-index:202; pointer-events:none; background:#fff; opacity:0; }
@@ -1599,6 +1750,7 @@
       <h4>Power animation <small style="font-weight:normal;color:#777">v${VERSION}</small></h4>
       <label><input type="checkbox" data-k="enabled"> Enabled</label>
       <label><input type="checkbox" data-k="flashes"> Screen flashes</label>
+      <label><input type="checkbox" data-k="shake"> Screen shake on missile hits (Rachel, Von Bolt)</label>
       <label><input type="checkbox" data-k="overlays"> CO overlays (Drake, Hawke, Olaf, Kindle)</label>
       <label>Power banner (AW2 CO artwork)
         <select data-k="banner">
@@ -1680,10 +1832,10 @@
     const fileInput = panel.querySelector("input[type=file]");
     // Stored under the names the loaders look up: F1.png, drake_cop.png, scop_a.ogg, manifest.json
     const storeName = (f) => f.name.toLowerCase().replace(/^f(?=\d)/, "F");
-    const usable = (n) => n === "manifest.json" || /^F\d+\.png$/.test(n) || n === "font.png" || (n.endsWith(".png") && !!BANNER_SHARED[n.slice(0, -4)]) || isPortraitFile(n) || (n.endsWith(".png") && !!OVERLAYS[n.slice(0, -4)]) || (n.endsWith(".ogg") && SFX_NAMES.includes(n.slice(0, -4)));
+    const usable = (n) => n === "manifest.json" || /^F\d+\.png$/.test(n) || n === "font.png" || (n.endsWith(".png") && !!BANNER_SHARED[n.slice(0, -4)]) || isPortraitFile(n) || (n.endsWith(".png") && !!(OVERLAYS[n.slice(0, -4)] || STRIKE_SHEETS[n.slice(0, -4)])) || (n.endsWith(".ogg") && SFX_NAMES.includes(n.slice(0, -4)));
     fileInput.addEventListener("change", async () => {
       const files = [...fileInput.files].filter((f) => usable(storeName(f)));
-      if (!files.length) { updatePanelStatus("No usable files. Expected F1.png … F11.png, the overlays (drake_cop.png, kindle_cop.png …), sounds (scop_a.ogg, rain.ogg …), banner art (lines.png, font.png, aw2_andy.png …) and optionally manifest.json."); return; }
+      if (!files.length) { updatePanelStatus("No usable files. Expected F1.png … F11.png, missile.png, missile_blast.png, the overlays (drake_cop.png, kindle_cop.png …), sounds (scop_a.ogg, rain.ogg …), banner art (lines.png, font.png, aw2_andy.png …) and optionally manifest.json."); return; }
       try {
         await idbTx("readwrite", (st) => { files.forEach((f) => st.put(f, storeName(f))); });
         updatePanelStatus(`Imported ${files.length} file(s)…`);

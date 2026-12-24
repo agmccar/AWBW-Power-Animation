@@ -191,5 +191,15 @@ Sturm: keep it how we have it; awbw doesn't match the cartridge anyway
   - short flash 2: same 6 f, then 22 f dark;
   - impact: `10,16`, 6 more frames at 16, then 15→1 two frames per step (30 f).
   - The outline pulse starts 18 f after the impact peak (frame 43). AWBW draws nothing for Ex Machina (only Sturm is in its `powerAnimations`) and applies the HP/stun at once.
-- **Rachel SCOP, Sasha COP/SCOP:** the no-unit white flash. AWBW also draws nothing for Rachel's missiles.
+- **Missiles (0.7.2; replaces Rachel's white flash, and adds to Von Bolt's three):** AW2's missile silo, from `captures/missile_hit` (`tools/build_missile.py`).
+  - Targets: the response's `missileCoords`. Rachel has three (tiles can repeat), Von Bolt one, as strings. In 6 real examples every unit hit was within
+    2 tiles and none at 3 was hit, the same area as the silo's blast.
+  - Per missile: AWBW's crosshair, fall at 8 px per frame, ring 12 f before the blast, blast fully grown 13 f in (sound's boom, shake, HP loss).
+    First blast 60 f after the power, then one every 40 f. Von Bolt's last flash peaks as the blast is fully grown.
+  - Fog: impacts on tiles the viewer can't see are left out. If none is left, the old flash and sound play.
+  - AWBW applies the damage at once; only the HP number, Von Bolt's grey sprite and stun icon are held back, never the game's data.
+- **HP timing for burst powers (0.7.2: Olaf, Drake, Hawke, Kindle, Andy):** held back the same way, until the unit's own burst starts. AW2 does it
+  there too: in the captures the number changes between about 7 f before and 4 f after the burst's first frame. Drake's low fuel icon comes with it.
+  - The shake is ours: AW2's silo has none (BG scroll is constant).
+- **Rachel SCOP without missiles, Sasha COP/SCOP:** the no-unit white flash. AWBW also draws nothing for Rachel's missiles.
   Sounds (0.6.0): Rachel's and Von Bolt's SCOPs play the missile silo's impact on the (last) flash peak. Sasha's powers play Olaf's snow sound at the flash peak.

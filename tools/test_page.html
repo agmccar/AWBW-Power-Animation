@@ -13,6 +13,7 @@
     &scale=3             map scale
     &notoolbar=1         remove the mock map toolbar (tests the floating-button fallback)
     &music=on|paused     pretend the Improved AWBW Music Player is running (leave out = not installed: our own sound settings apply)
+    &fog=11,4;3,2        fog of war with these tiles hidden (missiles must not show there)
     &beep=1              generated test beep for missing sounds
     &map=24x18           board size in tiles (default 15x10, which is exactly one GBA screen)
     &banner=box|full     power banner setting (default off)
@@ -27,6 +28,9 @@
   .game-unit { position: absolute; width: 16px; height: 16px; z-index: 105; }
   .game-unit b { position: absolute; inset: 2px; border-radius: 2px; font: bold 8px/12px monospace; text-align: center; color: #fff; }
   .os b { background: #d03028; } .bm b { background: #2850d0; } .ge b { background: #2a9a3a; }
+  .game-unit .unit-ricon { position: absolute; right: 0; bottom: 0; }
+  .stun-icon { position: absolute; left: 0; bottom: 0; width: 6px; height: 6px; background: #ff0; }
+  .target-icon { display: none; position: absolute; }
   .game-unit.moved b { filter: grayscale(.8) brightness(.7); }
   #controls { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; max-width: 900px; }
   #controls button { font-size: 11px; }
@@ -72,6 +76,10 @@ const G = { Infantry: ["F", 0], Mech: ["B", 0], Recon: ["W", 0], Tank: ["T", 0],
   Artillery: ["T", 3], Rockets: ["W", 5], "Anti-Air": ["T", 0], Fighter: ["A", 0], Bomber: ["A", 0], "B-Copter": ["A", 0],
   "T-Copter": ["A", 0], Lander: ["L", 0], Cruiser: ["S", 0], Battleship: ["S", 6] };
 let nextId = 1000;
+const svg = (body) => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" ${body}</svg>`);
+const hpPicture = (hp) => svg(`width="8" height="8"><rect width="8" height="8"/><text x="1" y="7" font-size="8" fill="#fff">${hp}</text>`);
+let gameFog = params.has("fog") ? "Y" : "N", fogInfo = Array.from({ length: maxX }, () => Array(maxY).fill(1));
+(params.get("fog") || "").split(";").filter(Boolean).forEach((c) => { const [x, y] = c.split(","); fogInfo[x][y] = 0; });
 const SPRITES = "../../game-page-layout-tweak/Game - APC3 Quarterfinals_ Warrior v Bandito - AWBW_files/";
 function addUnit(pid, name, x, y, extra = {}) {
   const id = String(nextId++);
@@ -89,6 +97,7 @@ function addUnit(pid, name, x, y, extra = {}) {
     const key = name.toLowerCase().replace(" ", "");
     if (have[cc].includes(key)) s.innerHTML = `<img class="sprite" src="${SPRITES}${extra.units_moved ? "gs_" : ""}${cc}${key}_7Hr0.gif" style="image-rendering:pixelated">`;
     else s.innerHTML = "<b>" + name.replace(/[^A-Z]/g, "").slice(0, 2) + "</b>";
+    s.insertAdjacentHTML("beforeend", `<img class="unit-ricon" src="${hpPicture(10)}" style="display:none">`);
     document.getElementById("gamemap").appendChild(s);
   }
   return u;
@@ -97,6 +106,7 @@ const gm = document.getElementById("gamemap");
 const scale = Number(params.get("scale") || 3);
 gm.style.width = maxX * 16 + "px"; gm.style.height = maxY * 16 + "px"; gm.style.transform = `scale(${scale})`;
 const gc = document.getElementById("gamemap-container");
+gm.insertAdjacentHTML("beforeend", `<img class="target-icon" src="${svg('width="26" height="30"><circle cx="13" cy="15" r="10" fill="none" stroke="#f22" stroke-width="2"/>')}">`); // AWBW's is terrain/target_icon2.gif
 gc.style.width = maxX * 16 * scale + "px"; gc.style.height = maxY * 16 * scale + "px";
 
 // red army (player 1)
@@ -136,10 +146,21 @@ function powerHandler(res) {
   showEventScreen({ co: res.coName, text: `${playersInfo[pid].users_username} activated ${res.coName}'s ${res.powerName}!` });
   playersInfo[pid].players_co_power_on = res.coPower;
   if (powerAnimations[res.coName] && res.unitReplace) powerAnimations[res.coName](res.missileCoords);
+  // mass damage and healing (updateHP), and Drake's low fuel icon (checkLowProp)
+  const { hpLoss, hpGain } = res.hpChange || {}, addHp = (p, n) => Object.keys(playersUnits[p]).forEach((id) => {
+    const u = unitsInfo[id], s = document.querySelector(`[data-unit-id='${id}']`); if (!s || u.units_carried !== "N") return;
+    u.units_hit_points = Math.max(1, Math.min(10, u.units_hit_points + n));
+    const hp = s.querySelector(".unit-ricon"); hp.src = hpPicture(u.units_hit_points); hp.style.display = u.units_hit_points < 10 ? "block" : "none";
+    if (n < 0 && res.coName === "Drake") s.insertAdjacentHTML("beforeend", '<i class="unit-ricon-anifuel"></i>');
+  });
+  if (hpLoss) hpLoss.players.forEach((p) => addHp(p, -hpLoss.hp));
+  if (hpGain) addHp(pid, hpGain.hp);
   if (res.weatherReplace) changeWeather(res.weatherReplace.weatherCode); // AWBW does this inside powerHandler
   ((res.unitReplace && res.unitReplace.units) || []).forEach((r) => {
     Object.assign(unitsInfo[r.units_id], r);
     const s = document.querySelector(`[data-unit-id='${r.units_id}']`); if (s && r.units_moved === 0) s.classList.remove("moved");
+    if (s && r.units_hit_points !== undefined) { const hp = s.querySelector(".unit-ricon"); hp.src = hpPicture(r.units_hit_points); hp.style.display = "block"; } // updateHP
+    if (s && r.units_moved === -1) s.insertAdjacentHTML("beforeend", '<i class="stun-icon"></i>'); // Von Bolt
   });
   ((res.unitAdd && res.unitAdd.units) || []).forEach((n) => {
     const u = addUnit(pid, res.unitAdd.unitName, n.units_x, n.units_y); delete unitsInfo[u.units_id]; delete playersUnits[pid][u.units_id];
@@ -167,6 +188,12 @@ function powerRes(co, kind) {
   const someEnemies = () => Object.values(unitsInfo).filter((u) => u.units_players_id === 2).slice(0, 4);
   if (co === "Kindle" && kind === "Y") res.unitReplace = { units: someEnemies().map((u) => ({ units_id: u.units_id, units_hit_points: u.units_hit_points - 3 })) };
   if (co === "Von Bolt") { res.unitReplace = { units: someEnemies().map((u) => ({ units_id: u.units_id, units_hit_points: u.units_hit_points - 3, units_moved: -1 })) }; res.missileCoords = [{ x: "11", y: "4" }]; }
+  // Rachel: three missiles, two on the same tile (from a real replay)
+  if (co === "Rachel" && kind === "S") {
+    res.missileCoords = [{ x: 11, y: 4 }, { x: 12, y: 7 }, { x: 12, y: 7 }];
+    const near = (u) => res.missileCoords.filter((c) => Math.abs(c.x - u.units_x) + Math.abs(c.y - u.units_y) <= 2).length;
+    res.unitReplace = { units: Object.values(unitsInfo).filter((u) => u.units_players_id === 2 && near(u)).map((u) => ({ units_id: u.units_id, units_hit_points: Math.max(1, u.units_hit_points - 3 * near(u)) })) };
+  }
   return res;
 }
 // ---- mock replay mode (shaped like gameReplay.js: actionForward → handleResponse(next, queue, false)) ----
@@ -211,7 +238,7 @@ for (const m of ["15x10", "20x20", "30x20", "24x36", "10x10"]) {
   const a = document.createElement("a"); a.textContent = m; a.style.cssText = "color:#9cf;margin-right:6px";
   const q = new URLSearchParams({ banner: params.get("banner") || "full", map: m, scale: m === "15x10" || m === "10x10" ? 3 : m === "24x36" ? 1 : 1.5 }); a.href = "?" + q; row.appendChild(a);
 }
-["Andy","Max","Sami","Nell","Hachi","Kanbei","Sonja","Sensei","Flak","Adder","Olaf","Grit","Colin","Eagle","Drake","Jess","Lash","Hawke","Sturm","Jake","Von Bolt"]
+["Andy","Max","Sami","Nell","Hachi","Kanbei","Sonja","Sensei","Flak","Adder","Olaf","Grit","Colin","Eagle","Drake","Jess","Lash","Hawke","Sturm","Jake","Rachel","Von Bolt"]
   .forEach((co) => ["Y", "S"].forEach((k) => {
     const b = document.createElement("button"); b.textContent = co + " " + (k === "Y" ? "COP" : "SCOP");
     b.onclick = () => trigger(co, k); ctl.appendChild(b);

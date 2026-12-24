@@ -20,6 +20,9 @@ What it does:
   - Olaf's and Drake's damage powers burst the enemy's units.
 - **Scrolling overlays** for Drake, Hawke, Olaf and Kindle.
 - **White screen flashes:** the weather flash (the weather changes at full white), and a flash for powers that don't affect units.
+- **Missiles** for Rachel's and Von Bolt's Super CO Powers, landing where the game says they hit, with AW2's missile silo blast. The board
+  shakes as they hit (can be turned off).
+- **HP in step with the animation:** each unit's HP number changes as its own burst starts, or as the missile hits it.
 - **Outline pulse:** affected units' black outlines pulse while the power is active.
 - **Sounds:** AW2's power sounds, in time with the bursts, flashes and weather. See [Sound](#sound).
 - **Covers every way you see a power:** your own powers, your opponent's live powers, and replays. Stepping a replay forward stops any animation still playing.
@@ -67,7 +70,7 @@ Any static host that sends CORS headers works, for example GitHub Pages or a raw
 ```
 <base>/
   manifest.json          (optional)
-  bursts/F1.png … F11.png
+  bursts/F1.png … F11.png  missile.png  missile_blast.png
   overlays/drake_cop.png  drake_scop.png  hawke_cop.png  hawke_scop.png  olaf_scop.png  kindle_cop.png
   sfx/scop_a.ogg  scop_b.ogg …   (optional)
   banner/lines.png  fire.png  super.png  power.png  font.png   (optional, for the power banner)
@@ -109,6 +112,7 @@ The sounds come from the same place as the art, so set that up first.
 The **✦** panel has these settings, which are saved in your browser:
 - on/off;
 - screen flashes;
+- screen shake on missile hits (never plays if your system is set to reduce motion);
 - CO overlays;
 - the power banner, and when to show it;
 - outline pulse;

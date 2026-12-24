@@ -439,6 +439,7 @@ bursts into one sprite sheet + manifest (frame durations, sweep order and delay,
   plus a per-CO override table where the response isn't enough. Still fog-safe: visible spans only.
 - **Weather-only powers** (e.g. Olaf's COP): a whole-screen white fade over the map (CSS), with no unit bursts.
 - ~~**Screen shake:** optional setting~~ **Withdrawn.** This was based on misreading camera pans as a shake (see 3e). AW2 has no shake there.
+  *(0.7.2: a small optional shake was added for missile hits only, by choice; see `CO_POWERS.md`.)*
 - **Order:** AWBW `units_id` ascending. A new burst every 6 frames (100 ms), with no pauses (AW2's pauses are only camera pans).
 
 ## Still open
