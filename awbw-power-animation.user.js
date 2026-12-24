@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AWBW Power Animation
 // @namespace    https://awbw.amarriner.com/
-// @version      0.7.0
+// @version      0.7.1
 // @description  Advance Wars 2-style CO Power / Super CO Power bursts on the units a power affects.
 // @author       Jargon
 // @license      MIT
@@ -14,7 +14,7 @@
 // ==/UserScript==
 
 /*
- * AWBW Power Animation v0.7.0, 2026-12-23
+ * AWBW Power Animation v0.7.1, 2026-12-23
  * by Jargon on AWBW. Please DM me on AWBW or make an issue on github for feedback/suggestions/bugs.
  * 
  * Full disclosure: this script was Claude-assisted. This section you're reading now was
@@ -96,7 +96,7 @@
   // Optional page-side override (used by tools/test_page.html): window.awbwPowerAnimConfig = {...}
   try { if (window.awbwPowerAnimConfig) for (const k of Object.keys(CONFIG)) if (k in window.awbwPowerAnimConfig) CONFIG[k] = window.awbwPowerAnimConfig[k]; } catch (e) { /* */ }
 
-  const VERSION = "0.7.0";
+  const VERSION = "0.7.1";
   const LOG = "[awbw-power-anim]";
   const STORE_KEY = "awbwPowerAnim.settings.v1";
   const FRAME_MS = 1000 / 59.7275; // one GBA frame
@@ -1194,13 +1194,16 @@
     ensureStyle();
     const map = gamemapEl(), mapW = P.maxX * 16, mapH = P.maxY * 16, full = settings.banner === "full";
     const fit = Math.min(mapW / SCREEN_W, mapH / SCREEN_H), scale = full ? fit : Math.min(1, fit);
-    const w = SCREEN_W * scale, h = SCREEN_H * scale;
+    let w = SCREEN_W * scale, h = SCREEN_H * scale;
     const el = document.createElement("div");
     el.className = "pa-banner" + (full ? " pa-banner-full" : "");
     Object.assign(el.style, { width: mapW + "px", height: mapH + "px" });
     map.appendChild(el);
     let left = (mapW - w) / 2, top = (mapH - h) / 2;
-    if (!full) { // centre it on the part of the board that is in view, as far as the board allows
+    if (full) { // whole pixels, or a sliver of map can show between the art and the bars
+      left = Math.round(left); top = Math.round(top);
+      w = mapW - 2 * left; h = mapH - 2 * top;
+    } else { // centre it on the part of the board that is in view, as far as the board allows
       const r = el.getBoundingClientRect(), c = map.parentElement.getBoundingClientRect(), k = r.width / mapW || 1;
       const mid = (a, b, lo, hi, size, len) => { const x0 = Math.max(a, lo, 0), x1 = Math.min(b, hi); return x1 > x0 ? clamp(((x0 + x1) / 2 - a) / k - size / 2, 0, len - size) : (len - size) / 2; };
       left = Math.round(mid(r.left, r.right, c.left, Math.min(c.right, window.innerWidth), w, mapW));
@@ -1227,7 +1230,7 @@
     const ctx = canvas.getContext("2d");
     const art = { ...bannerArt.images, font: bannerArt.font, portrait: bannerArt.portraits[portraitKey(co)] };
     const b = { text, kind, art }, totalMs = bannerTimeline(text, kind).total * FRAME_MS;
-    const show = (f) => { const o = drawBanner(ctx, f, b); for (const d of bars) d.style.opacity = o; };
+    const show = (f) => { const o = drawBanner(ctx, f, b); for (const d of bars) d.style.opacity = o; if (full) el.style.background = o === 1 ? "#000" : ""; }; // black behind the seams: a zoomed map can still open them
     const now = performance.now(), me = banner = { el, raf: 0, timer: 0, rest, box: holdEventBox(res), startedAt: now, pid };
     pulse.startAt[pid] = Infinity;                       // the outline pulse waits for the effects
     reconcilePulse();
