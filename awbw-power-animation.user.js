@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AWBW Power Animation
 // @namespace    https://awbw.amarriner.com/
-// @version      0.7.2
+// @version      0.7.3
 // @description  Advance Wars 2-style CO Power / Super CO Power bursts on the units a power affects.
 // @author       Jargon
 // @license      MIT
@@ -14,7 +14,7 @@
 // ==/UserScript==
 
 /*
- * AWBW Power Animation v0.7.2, 2026-12-23
+ * AWBW Power Animation v0.7.3, 2026-12-24
  * by Jargon on AWBW. Please DM me on AWBW or make an issue on github for feedback/suggestions/bugs.
  * 
  * Full disclosure: this script was Claude-assisted. This section you're reading now was
@@ -76,6 +76,7 @@
     overlays: true,               // scrolling CO overlay (Drake water, Hawke lightning, Olaf SCOP snow)
     respectAnimationSetting: true,// skip when AWBW's own animation setting says no animations
     cancelOnNewPower: true,       // a new power cancels effects still playing (replay skipping)
+    speed: 1,                     // 1 = AW2 | 2 = the banner plays twice as fast and effects start sooner; bursts and flashes keep their length
     maxSweepMs: 0,                // 0 = AW2 rhythm. Otherwise squeeze the stagger so the sweep fits.
     startDelayMs: 0,              // delay before the first effect (0 = under the event banner)
     meteorFlashDelayMs: 1500,     // AWBW's animMeteor hits at half of its 3000 ms
@@ -97,7 +98,7 @@
   // Optional page-side override (used by tools/test_page.html): window.awbwPowerAnimConfig = {...}
   try { if (window.awbwPowerAnimConfig) for (const k of Object.keys(CONFIG)) if (k in window.awbwPowerAnimConfig) CONFIG[k] = window.awbwPowerAnimConfig[k]; } catch (e) { /* */ }
 
-  const VERSION = "0.7.2";
+  const VERSION = "0.7.3";
   const LOG = "[awbw-power-anim]";
   const STORE_KEY = "awbwPowerAnim.settings.v1";
   const FRAME_MS = 1000 / 59.7275; // one GBA frame
@@ -146,6 +147,7 @@
   const FALL_PX = 8, FALL_MAX_F = 20, FALL_HOLD_F = 2;             // px per frame; from at most 10 tiles up
   const BLAST_AT_F = 12;                                           // the ring comes first: the blast starts this far into the sheet
   const STRIKE_LEAD_F = 60, STRIKE_STAGGER_F = 40;                 // power → first blast; blast → next blast
+  const STRIKE_LEAD_MIN_F = FALL_MAX_F + FALL_HOLD_F + BLAST_AT_F; // the longest fall and the ring have to fit before the first blast
   const STRIKE_BOOM_F = 13;                                        // blast start → fully grown: sound's boom, shake and HP loss
   const STRIKE_RADIUS = 2;
   // Shake (AW2's silo has none; AWBW's own, for Sturm's meteor, moves up to 10 px for 1.6 s): px, 2 f each, dying down.
@@ -263,6 +265,7 @@
     get maxY() { try { return typeof maxY !== "undefined" ? maxY : window.maxY; } catch (e) { return undefined; } },
   };
 
+  const animSpeed = () => (Number(settings.speed) === 2 ? 2 : 1);
   const dbg = (...a) => { if (settings.debug) console.log(LOG, ...a); };
 
   // ---------------------------------------------------------------------------
@@ -581,9 +584,9 @@
 
   // The SCOP banner's sounds: as the wipe starts, as each letter lands (a space ticks too), and as the letters fly apart.
   // Frames from an mGBA recording. AW2's COP banner has none.
-  function planBannerSounds(co, kind, text) {
+  function planBannerSounds(co, kind, text, speed) {
     if (kind !== "S") return [];
-    const bh = BLACK_HOLE.has(co) || co === "Sturm" || co === "Von Bolt", at = (f) => f * FRAME_MS;
+    const bh = BLACK_HOLE.has(co) || co === "Sturm" || co === "Von Bolt", at = (f) => f * FRAME_MS / speed;
     return [{ name: bh ? "banner_start_bh" : "banner_start", at: 0 }, ...[...text].map((c, k) => ({ name: "banner_letter", at: at(218 + 8 * k) })),
       { name: "banner_out", at: at(bannerTimeline(text, kind).exit - 2) }];
   }
@@ -800,7 +803,9 @@
     const rule = RULES[co] && RULES[co][kind];
     if (!rule) { dbg(`no rule for CO "${co}" ${kind}: nothing plays`); return null; }
     const [family, spec, extra, overlay] = rule;
-    const t0 = settings.startDelayMs;
+    const t0 = settings.startDelayMs, speed = animSpeed();
+    const gap = (f) => f * FRAME_MS / speed;               // the waits between effects shrink with the speed; the effects themselves don't
+    const strikeLead = Math.max(STRIKE_LEAD_MIN_F * FRAME_MS, gap(STRIKE_LEAD_F));
     const plan = { pid, kind, co, family, bursts: [], flashes: [], strikes: [], pulseAt: t0 };
 
     if (spec === "meteor") {
@@ -809,8 +814,8 @@
       return plan;
     }
     if (spec === "missiles") {
-      const first = t0 + STRIKE_LEAD_F * FRAME_MS;
-      plan.strikes = strikeTiles(pid, res, 3).map((c, i) => ({ ...c, from: t0, at: first + i * STRIKE_STAGGER_F * FRAME_MS }));
+      const first = t0 + strikeLead;
+      plan.strikes = strikeTiles(pid, res, 3).map((c, i) => ({ ...c, from: t0, at: first + i * gap(STRIKE_STAGGER_F) }));
       if (plan.strikes.length) plan.pulseAt = plan.strikes[plan.strikes.length - 1].at + (STRIKE_BOOM_F + PULSE_INTO_FLASH_F) * FRAME_MS;
       else {
         plan.flashes.push({ name: "no_unit", at: t0 });
@@ -820,8 +825,8 @@
     }
     if (spec === "vonbolt") {
       // the last flash peaks as the blast is fully grown, so the flashes wait for the missile's fall
-      const at = t0 + (STRIKE_LEAD_F + STRIKE_BOOM_F) * FRAME_MS, flashAt = at - VONBOLT_IMPACT_F * FRAME_MS;
-      plan.strikes = strikeTiles(pid, res, 1).map((c) => ({ ...c, from: t0, at: t0 + STRIKE_LEAD_F * FRAME_MS }));
+      const at = t0 + strikeLead + STRIKE_BOOM_F * FRAME_MS, flashAt = at - VONBOLT_IMPACT_F * FRAME_MS;
+      plan.strikes = strikeTiles(pid, res, 1).map((c) => ({ ...c, from: t0, at: t0 + strikeLead }));
       const t = plan.strikes.length ? flashAt : t0;
       plan.flashes.push({ name: "vonbolt", at: t });
       plan.pulseAt = t + (VONBOLT_IMPACT_F + PULSE_INTO_FLASH_F) * FRAME_MS;
@@ -853,21 +858,21 @@
     if (targets.length) {
       const f = FAMILIES[family];
       let start = t0;
-      if (overlayAt !== null) start = Math.max(start, overlayAt + OVERLAY_LEAD_F * FRAME_MS);
-      let stagger = f.stagger_frames * FRAME_MS;
+      if (overlayAt !== null) start = Math.max(start, overlayAt + gap(OVERLAY_LEAD_F));
+      let stagger = gap(f.stagger_frames);
       if (settings.maxSweepMs > 0 && targets.length > 1) stagger = Math.min(stagger, settings.maxSweepMs / (targets.length - 1));
       targets.forEach((t, i) => plan.bursts.push({ ...tileOf(t.u, t.span), id: t.u.units_id, at: start + i * stagger }));
       const lastStart = start + (targets.length - 1) * stagger;
       const lastEnd = lastStart + f.frames * FRAME_MS;
-      if (weather) plan.flashes.push({ name: "weather", at: lastEnd + WEATHER_AFTER_BURSTS_F * FRAME_MS });
-      if (overlayAt !== null) plan.overlay = { name: overlay, at: overlayAt, fadeOutAt: lastStart + OVERLAY_OUT_AFTER_LAST_START_F * FRAME_MS };
+      if (weather) plan.flashes.push({ name: "weather", at: lastEnd + gap(WEATHER_AFTER_BURSTS_F) });
+      if (overlayAt !== null) plan.overlay = { name: overlay, at: overlayAt, speed, fadeOutAt: lastStart + gap(OVERLAY_OUT_AFTER_LAST_START_F) };
       const onEnemy = targets.some((t) => String(t.u.units_players_id) !== String(pid));
-      plan.pulseAt = onEnemy ? lastEnd + PULSE_AFTER_LAST_END_F * FRAME_MS : lastStart + PULSE_AFTER_LAST_START_F * FRAME_MS;
+      plan.pulseAt = onEnemy ? lastEnd + gap(PULSE_AFTER_LAST_END_F) : lastStart + gap(PULSE_AFTER_LAST_START_F);
     } else if (overlayAt !== null) {
       // no visible targets: play the overlay as if for one burst, then the weather flash
-      const fadeOutAt = overlayAt + (OVERLAY_LEAD_F + OVERLAY_OUT_AFTER_LAST_START_F) * FRAME_MS;
-      plan.overlay = { name: overlay, at: overlayAt, fadeOutAt };
-      if (weather) plan.flashes.push({ name: "weather", at: fadeOutAt + OVERLAY_OUT.length * FRAME_MS });
+      const fadeOutAt = overlayAt + gap(OVERLAY_LEAD_F + OVERLAY_OUT_AFTER_LAST_START_F);
+      plan.overlay = { name: overlay, at: overlayAt, speed, fadeOutAt };
+      if (weather) plan.flashes.push({ name: "weather", at: fadeOutAt + gap(OVERLAY_OUT.length) });
       plan.pulseAt = fadeOutAt;
     } else if (weather) {
       plan.flashes.push({ name: "weather", at: t0 });
@@ -1039,8 +1044,10 @@
   function playOverlay(map, o) {
     const def = OVERLAYS[o.name];
     if (!def) return;
-    const holdF = Math.max(0, Math.round((o.fadeOutAt - o.at) / FRAME_MS) - OVERLAY_IN.length);
-    const curve = [...OVERLAY_IN, ...Array(holdF).fill(10), ...OVERLAY_OUT];
+    // at 2x the fades skip every other frame; the scrolling keeps its speed
+    const [fadeIn, fadeOut] = [OVERLAY_IN, OVERLAY_OUT].map((c) => c.filter((v, i) => (i + 1) % o.speed === 0));
+    const holdF = Math.max(0, Math.round((o.fadeOutAt - o.at) / FRAME_MS) - fadeIn.length);
+    const curve = [...fadeIn, ...Array(holdF).fill(10), ...fadeOut];
     const n = curve.length, dur = n * FRAME_MS;
     const el = document.createElement("div");
     el.className = "pa-overlay";
@@ -1369,17 +1376,17 @@
 
     const ctx = canvas.getContext("2d");
     const art = { ...bannerArt.images, font: bannerArt.font, portrait: bannerArt.portraits[portraitKey(co)] };
-    const b = { text, kind, art }, totalMs = bannerTimeline(text, kind).total * FRAME_MS;
+    const b = { text, kind, art }, speed = animSpeed(), totalMs = bannerTimeline(text, kind).total * FRAME_MS / speed;
     const show = (f) => { const o = drawBanner(ctx, f, b); for (const d of bars) d.style.opacity = o; if (full) el.style.background = o === 1 ? "#000" : ""; }; // black behind the seams: a zoomed map can still open them
     const now = performance.now(), me = banner = { el, raf: 0, timer: 0, rest, box: holdEventBox(res), startedAt: now, pid };
     pulse.startAt[pid] = Infinity;                       // the outline pulse waits for the effects
     reconcilePulse();
     if (still !== undefined) { show(still); return; }  // one frame, for tests
-    playSounds(planBannerSounds(co, kind, text)).catch((e) => console.warn(LOG, "sound failed", e));
+    playSounds(planBannerSounds(co, kind, text, speed)).catch((e) => console.warn(LOG, "sound failed", e));
     let last = -1;
     const tick = () => {
       if (banner !== me) return;
-      const f = Math.max(0, Math.floor((performance.now() - now) / FRAME_MS));
+      const f = Math.max(0, Math.floor((performance.now() - now) * speed / FRAME_MS));
       if (f !== last) { show(f); last = f; }
       me.raf = requestAnimationFrame(tick);
     };
@@ -1770,6 +1777,11 @@
           <option value="aw2">Advance Wars 2</option>
           <option value="ds">Advance Wars: Dual Strike</option>
         </select></label>
+      <label>Animation speed
+        <select data-k="speed">
+          <option value="1">1x</option>
+          <option value="2">2x</option>
+        </select></label>
       <label class="pa-banner-jp"><input type="checkbox" data-k="portraitsJp"> Japanese designs <span class="pa-jp-who"></span></label>
       <label class="pa-snd-mp"><input type="checkbox" data-k="sound"> Sounds (volume follows the music player)</label>
       <label class="pa-snd-rival"><input type="checkbox" data-k="replacePlayerSound"> Replace the music player's own power sounds</label>
@@ -1817,7 +1829,7 @@
       const k = el.dataset.k;
       if (el.type === "checkbox") el.checked = !!settings[k]; else el.value = settings[k];
       el.addEventListener("change", () => {
-        settings[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
+        settings[k] = el.type === "checkbox" ? el.checked : el.type === "range" || k === "speed" ? Number(el.value) : el.value;
         saveSettings();
         syncVisibility();
         if (k === "source" || k === "remoteBaseUrl") reloadAssets();

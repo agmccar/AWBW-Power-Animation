@@ -114,6 +114,7 @@ The **✦** panel has these settings, which are saved in your browser:
 - screen flashes;
 - screen shake on missile hits (never plays if your system is set to reduce motion);
 - CO overlays;
+- animation speed: 1x (as in AW2) or 2x, where the banner and bursts play twice as fast;
 - the power banner, and when to show it;
 - outline pulse;
 - sounds, and their volume if you don't use the music player;

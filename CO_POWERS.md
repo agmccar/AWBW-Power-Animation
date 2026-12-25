@@ -201,5 +201,10 @@ Sturm: keep it how we have it; awbw doesn't match the cartridge anyway
 - **HP timing for burst powers (0.7.2: Olaf, Drake, Hawke, Kindle, Andy):** held back the same way, until the unit's own burst starts. AW2 does it
   there too: in the captures the number changes between about 7 f before and 4 f after the burst's first frame. Drake's low fuel icon comes with it.
   - The shake is ours: AW2's silo has none (BG scroll is constant).
+- **2x speed (0.7.3, ours; the frame numbers elsewhere are 1x):** halves the waits, not the effects.
+  - Halved: the whole banner and its sound cues, the overlay's lead-in and fades, the gap between bursts, the gap from the last burst's end
+    to the weather flash, and the outline pulse's wait after the bursts.
+  - Unchanged: the length of each burst, flash, missile fall, blast and shake, the overlay's scrolling, sound pitch, and Sturm's meteor (AWBW's own).
+  - Missiles: blasts 20 f apart, the first at 34 f rather than 30, because the longest fall (22 f) and the ring (12 f) have to fit.
 - **Rachel SCOP without missiles, Sasha COP/SCOP:** the no-unit white flash. AWBW also draws nothing for Rachel's missiles.
   Sounds (0.6.0): Rachel's and Von Bolt's SCOPs play the missile silo's impact on the (last) flash peak. Sasha's powers play Olaf's snow sound at the flash peak.
